@@ -1,0 +1,156 @@
+import sys
+import os
+import subprocess
+from PyQt6.QtCore import QThread, pyqtSignal
+
+
+# ==========================================
+# 가사 추출 스레드
+# ==========================================
+class ExtractionThread(QThread):
+    """유튜브 URL에서 가사를 추출하는 백그라운드 스레드"""
+    
+    status_signal = pyqtSignal(str)      # 상태 메시지
+    finished_signal = pyqtSignal(str, str, str, str)  # video_id, title, audio_path, lrc_path
+    progress_signal = pyqtSignal(int)    # 진행률 (0-100)
+    error_signal = pyqtSignal(str)       # 에러 메시지
+    info_signal = pyqtSignal(str, str, str) # video_id, title, thumbnail_url
+
+    def __init__(self, url, display_title=None, thumbnail_url=None, force_extract=False, custom_id=None):
+        super().__init__()
+        self.url = url
+        self.display_title = display_title
+        self.video_id = None
+        self.title = None
+        self.audio_path = None
+        self.lrc_path = None
+        self.thumbnail_url = thumbnail_url
+        self.force_extract = force_extract
+        self.custom_id = custom_id
+        self.process = None
+        self.is_cancelled = False
+
+    def cancel(self):
+        """가사 추출 프로세스 강제 취소"""
+        self.is_cancelled = True
+        if self.process:
+            try:
+                self.process.kill()
+            except Exception:
+                pass
+
+    def run(self):
+        """스레드 실행 함수"""
+        error_msg = []
+        try:
+            # 프로젝트 루트 디렉토리로부터 extractor.py 경로 설정
+            current_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            extractor_path = os.path.join(current_dir, "extractor.py")
+
+            if not os.path.exists(extractor_path):
+                self.error_signal.emit(f"❌ 파일을 찾을 수 없음: {extractor_path}")
+                return
+
+            # 환경 변수 설정: PYTHONIOENCODING을 utf-8로 강제하여 이모지 출력 오류 방지
+            env = os.environ.copy()
+            env["PYTHONIOENCODING"] = "utf-8"
+
+            # pythonw.exe로 부모가 실행된 경우 자식 프로세스의 stdout 출력을 읽을 수 없으므로 python.exe로 강제 변환
+            python_exe = sys.executable
+            if python_exe.lower().endswith("pythonw.exe"):
+                python_exe = python_exe[:-11] + "python.exe"
+            elif python_exe.lower().endswith("pythonw"):
+                python_exe = python_exe[:-7] + "python"
+
+            # -u 옵션을 추가하여 출력을 버퍼링 없이 즉시 받아옴
+            command = [python_exe, "-u", extractor_path, self.url]
+            if self.display_title:
+                command.extend(["--title", self.display_title])
+                if self.thumbnail_url:
+                    command.extend(["--thumbnail-url", self.thumbnail_url])
+                if getattr(self, 'force_extract', False):
+                    command.append("--force")
+                if getattr(self, 'custom_id', None):
+                    command.extend(["--custom-id", self.custom_id])
+            
+            if not self.display_title:
+                command.append("--info-only")
+
+            self.process = subprocess.Popen(
+                command, 
+                stdout=subprocess.PIPE, 
+                stderr=subprocess.STDOUT, 
+                text=True, 
+                encoding='utf-8', 
+                errors='ignore', 
+                bufsize=1,
+                cwd=current_dir, 
+                env=env,
+                creationflags=0x08000000 if sys.platform == "win32" else 0
+            )
+            
+            while True:
+                if self.is_cancelled:
+                    break
+                line = self.process.stdout.readline()
+                if not line and self.process.poll() is not None:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                
+                # 디버깅용 출력 (터미널에서 확인 가능)
+                print(f"DEBUG: {line}")
+
+                # 신호 파싱 및 처리
+                if "[STATUS]" in line:
+                    self.status_signal.emit(line.replace("[STATUS]", "").strip())
+                elif "[PROGRESS]" in line:
+                    try:
+                        percent = int(float(line.replace("[PROGRESS]", "").strip()))
+                        self.progress_signal.emit(percent)
+                        self.status_signal.emit(f"🤖 AI 추출 중... {percent}%")
+                    except ValueError:
+                        pass
+                elif "[ERROR]" in line:
+                    error_msg.append(line.replace("[ERROR]", "").strip())
+                elif "[VIDEO_ID]" in line:
+                    self.video_id = line.replace("[VIDEO_ID]", "").strip()
+                elif "[TITLE]" in line:
+                    self.title = line.replace("[TITLE]", "").strip()
+                elif "[THUMBNAIL_URL]" in line:
+                    self.thumbnail_url = line.replace("[THUMBNAIL_URL]", "").strip()
+                elif "[AUDIO_PATH]" in line:
+                    self.audio_path = line.replace("[AUDIO_PATH]", "").strip()
+                elif "[LYRICS_PATH]" in line:
+                    self.lrc_path = line.replace("[LYRICS_PATH]", "").strip()
+                else:
+                    # 태그가 없는 출력(Traceback 등)도 잠재적 에러 메시지로 저장
+                    error_msg.append(line)
+                
+            # 프로세스 종료 처리
+            if self.is_cancelled:
+                self.error_signal.emit("❌ 가사 추출이 취소되었습니다.")
+                return
+
+            if self.process.returncode == 0:
+                if self.display_title:
+                    # 실제 추출 작업 완료
+                    if self.audio_path and self.lrc_path:
+                        self.finished_signal.emit(self.video_id, self.title, self.audio_path, self.lrc_path)
+                    else:
+                        self.error_signal.emit("❌ 추출 완료 신호를 받았지만, 파일 경로가 누락되었습니다.")
+                else:
+                    # 정보 조회만 완료
+                    if self.video_id and self.title:
+                        self.info_signal.emit(self.video_id, self.title, self.thumbnail_url)
+                    else:
+                        self.error_signal.emit("❌ 정보 조회 완료 신호를 받았지만, ID 또는 제목이 누락되었습니다.")
+            else:
+                if error_msg:
+                    # 마지막 줄을 에러 메시지로 표시 (보통 에러 원인이 마지막에 있음)
+                    self.error_signal.emit(f"❌ 오류: {error_msg[-1]}")
+                else:
+                    self.error_signal.emit(f"❌ 알 수 없는 오류 (코드: {self.process.returncode})")
+        except Exception as e:
+            self.error_signal.emit(f"❌ 실행 중 에러: {str(e)}")
