@@ -2,7 +2,7 @@ import re
 import os
 import httpx
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
-                             QLineEdit, QSlider, QDialog, QPlainTextEdit, QFileDialog, QApplication, QMenu, QAbstractButton, QStyle, QStyleOptionSlider)
+                             QLineEdit, QSlider, QDialog, QPlainTextEdit, QFileDialog, QApplication, QMenu, QAbstractButton, QStyle, QStyleOptionSlider, QProgressBar)
 from PyQt6.QtCore import Qt, QEvent, QSize, pyqtSignal, QPoint, QObject, QThread, QPropertyAnimation, pyqtProperty, QEasingCurve, QRect
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen
 
@@ -820,3 +820,85 @@ class ProjectNameDialog(QDialog):
 
     def get_name(self):
         return self.new_name
+
+
+# ==========================================
+# 6. 가사 추출 진행률 표시 위젯
+# ==========================================
+class ExtractionProgressWidget(QWidget):
+    """가사 추출 진행률과 상태를 메인 영역에 아름답게 표시하는 위젯"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("background-color: #1e1e1e; border-radius: 12px;")
+        
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(20)
+        
+        # 큰 로딩 이모지 / 아이콘
+        self.icon_label = QLabel("🤖")
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_label.setStyleSheet("font-size: 64px; color: #007acc;")
+        
+        # 큰 퍼센트 수치 표시
+        self.percent_label = QLabel("0%")
+        self.percent_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.percent_label.setStyleSheet("font-size: 48px; font-weight: bold; color: white; font-family: 'Consolas', 'Segoe UI';")
+        
+        # 상태 메시지
+        self.status_label = QLabel("추출 준비 중...")
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("font-size: 15px; color: #3498db; font-weight: bold; min-width: 400px; line-height: 1.5;")
+        
+        # 멋진 가로 프로그레스 바
+        self.bar = QProgressBar()
+        self.bar.setFixedHeight(8)
+        self.bar.setFixedWidth(360)
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setStyleSheet("""
+            QProgressBar {
+                border: none;
+                background-color: #2d2d2d;
+                border-radius: 4px;
+            }
+            QProgressBar::chunk {
+                background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #007acc, stop:1 #0098ff);
+                border-radius: 4px;
+            }
+        """)
+        
+        # 부연 설명
+        self.desc_label = QLabel("AI가 음성 주파수를 분석하여 실시간으로 가사와 시간 동기화 정보를 생성하고 있습니다.\\n최초 실행 시 AI 모델 다운로드로 인해 시간이 더 소요될 수 있습니다.")
+        self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.desc_label.setWordWrap(True)
+        self.desc_label.setStyleSheet("font-size: 12px; color: #777; line-height: 1.6;")
+        
+        layout.addStretch()
+        layout.addWidget(self.icon_label)
+        layout.addWidget(self.percent_label)
+        layout.addWidget(self.bar)
+        layout.addWidget(self.status_label)
+        layout.addWidget(self.desc_label)
+        layout.addStretch()
+        
+    def set_progress(self, percent):
+        """진행률(%) 업데이트"""
+        self.percent_label.setText(f"{percent}%")
+        self.bar.setValue(percent)
+        
+        # 퍼센트에 따라 이모지 변화 (시각적 재미 요소)
+        if percent < 3:
+            self.icon_label.setText("📥") # 다운로드 중
+        elif percent < 15:
+            self.icon_label.setText("🤖") # AI 로딩
+        elif percent < 90:
+            self.icon_label.setText("✍️") # 받아쓰기 중
+        else:
+            self.icon_label.setText("✨") # 거의 완료
+            
+    def set_status(self, status_text):
+        """진행 상태 메시지 업데이트"""
+        self.status_label.setText(status_text)

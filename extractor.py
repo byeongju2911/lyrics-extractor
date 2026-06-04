@@ -1,8 +1,11 @@
+import os
+os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
+os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+
 from src.utils.cache_manager import CacheManager
 import sys
 from yt_dlp import YoutubeDL
 from faster_whisper import WhisperModel, download_model
-import os
 import json
 from datetime import datetime
 from pathlib import Path

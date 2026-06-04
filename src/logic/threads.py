@@ -51,9 +51,55 @@ class ExtractionThread(QThread):
                 self.error_signal.emit(f"❌ 파일을 찾을 수 없음: {extractor_path}")
                 return
 
-            # 환경 변수 설정: PYTHONIOENCODING을 utf-8로 강제하여 이모지 출력 오류 방지
+            # 환경 변수 설정: PYTHONIOENCODING 및 HF_HUB_DISABLE_SYMLINKS 설정
             env = os.environ.copy()
             env["PYTHONIOENCODING"] = "utf-8"
+            env["HF_HUB_DISABLE_SYMLINKS"] = "1"
+            env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+
+            # Windows의 경우 Registry에서 최신 PATH를 읽어와 합쳐줌 (FFmpeg 설치 후 재부팅/재실행 없이도 적용되도록 지원)
+            if sys.platform == "win32":
+                try:
+                    import winreg
+                    import ctypes
+                    
+                    def expand_env_string(text):
+                        buf_size = 32767
+                        buffer = ctypes.create_unicode_buffer(buf_size)
+                        ctypes.windll.kernel32.ExpandEnvironmentStringsW(text, buffer, buf_size)
+                        return buffer.value
+
+                    current_paths = env.get("PATH", "").split(";")
+                    reg_paths = []
+                    
+                    # 머신 PATH 읽기
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as key:
+                            hklm_path, _ = winreg.QueryValueEx(key, "Path")
+                            reg_paths.extend(expand_env_string(hklm_path).split(";"))
+                    except Exception:
+                        pass
+                        
+                    # 유저 PATH 읽기
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+                            hkcu_path, _ = winreg.QueryValueEx(key, "Path")
+                            reg_paths.extend(expand_env_string(hkcu_path).split(";"))
+                    except Exception:
+                        pass
+                        
+                    # 중복 제거 및 순서 유지 병합
+                    seen = set()
+                    combined = []
+                    for p in current_paths + reg_paths:
+                        p = p.strip()
+                        if p and p.lower() not in seen:
+                            seen.add(p.lower())
+                            combined.append(p)
+                            
+                    env["PATH"] = ";".join(combined)
+                except Exception as env_err:
+                    print(f"DEBUG: Failed to reload Windows PATH from registry: {env_err}")
 
             # pythonw.exe로 부모가 실행된 경우 자식 프로세스의 stdout 출력을 읽을 수 없으므로 python.exe로 강제 변환
             python_exe = sys.executable

@@ -11,7 +11,7 @@ from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PyQt6.QtCore import QUrl, Qt, QSize, QTimer
 from PyQt6.QtGui import QPixmap
 
-from src.ui.widgets import ClickableSlider, PreviewSaveDialog, LyricRowWidget, ProjectItemWidget, ProjectNameDialog, ToggleSwitch
+from src.ui.widgets import ClickableSlider, PreviewSaveDialog, LyricRowWidget, ProjectItemWidget, ProjectNameDialog, ToggleSwitch, ExtractionProgressWidget
 from src.logic.threads import ExtractionThread
 from src.utils.cache_manager import CacheManager
 
@@ -24,8 +24,28 @@ class LrcEditor(QMainWindow):
     
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("QuickLRC Pro - 가사 에디터")
-        self.setGeometry(100, 100, 1200, 900)
+        self.setWindowTitle("01_QuickLRC Pro - 가사 에디터")
+        # 각 PC의 모니터 화면 크기에 맞게 초기 창 크기와 위치를 동적으로 설정
+        screen = QApplication.primaryScreen().geometry()
+        screen_width = screen.width()
+        screen_height = screen.height()
+        
+        # 기본 크기는 모니터 해상도의 가로 80%, 세로 80%로 설정하되, 너무 크거나 작아지지 않도록 범위를 제한합니다.
+        width = max(1024, min(int(screen_width * 0.8), 1400))
+        height = max(768, min(int(screen_height * 0.8), 950))
+        
+        # 만약 모니터 해상도 자체가 최소 요구 해상도보다 작다면 화면 해상도에 직접 맞춤
+        if screen_width < width:
+            width = screen_width
+        if screen_height < height:
+            height = screen_height
+            
+        # 화면의 정중앙에 창을 배치
+        x = (screen_width - width) // 2
+        y = (screen_height - height) // 2
+        
+        self.setGeometry(x, y, width, height)
+        self.setMinimumSize(1024, 768)  # 최소 크기 지정
         
         # 캐시 및 데이터 관리자 초기화
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -661,14 +681,29 @@ class LrcEditor(QMainWindow):
         self.toggle_projects_btn.setEnabled(False)
         self.url_input.setEnabled(False)
         self.lyric_list.setEnabled(False)
+        self.project_list_widget.setEnabled(False)
+        self.project_search_input.setEnabled(False)
         
         self.status_label.setText("🔍 영상 정보 조회 중...")
         self.progress_bar.setRange(0, 0)
         self.progress_bar.show()
 
+        # 가사 리스트 영역에 진행 대기화면 장착
+        self.lyric_list.clear()
+        progress_item = QListWidgetItem()
+        progress_item.setFlags(Qt.ItemFlag.NoItemFlags)
+        progress_item.setSizeHint(QSize(0, 500))
+        self.lyric_list.addItem(progress_item)
+        
+        self.extraction_progress_widget = ExtractionProgressWidget()
+        self.lyric_list.setItemWidget(progress_item, self.extraction_progress_widget)
+        self.extraction_progress_widget.set_status("🔍 유튜브 영상 정보를 가져오는 중...")
+        self.extraction_progress_widget.set_progress(0)
+
         self.info_thread = ExtractionThread(cleaned_url)
         self.info_thread.info_signal.connect(self.on_info_ready)
         self.info_thread.error_signal.connect(self.on_extraction_error)
+        self.info_thread.status_signal.connect(self.update_status)
         self.info_thread.start()
 
     def _clean_youtube_url(self, url):
@@ -761,7 +796,21 @@ class LrcEditor(QMainWindow):
                 return
 
         self.lyric_list.clear()
+        # 가사 리스트 영역에 진행률 표시 위젯 장착
+        progress_item = QListWidgetItem()
+        progress_item.setFlags(Qt.ItemFlag.NoItemFlags)
+        progress_item.setSizeHint(QSize(0, 500))
+        self.lyric_list.addItem(progress_item)
+        
+        self.extraction_progress_widget = ExtractionProgressWidget()
+        self.lyric_list.setItemWidget(progress_item, self.extraction_progress_widget)
+        self.extraction_progress_widget.set_status("⏳ 추출 준비 중...")
+        self.extraction_progress_widget.set_progress(0)
+
         self.player.setSource(QUrl()) # 소스를 비워 파일 잠금 안전 해제
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setValue(0)
+        self.time_label.setText("00:00.00 / 00:00.00")
         self.status_label.setText("⏳ 추출 준비 중...")
         
         # 추출 중 UI 잠금 (취소 지원을 위해 extract_btn은 활성화 상태 유지)
@@ -770,6 +819,8 @@ class LrcEditor(QMainWindow):
         self.toggle_projects_btn.setEnabled(False)
         self.url_input.setEnabled(False)
         self.lyric_list.setEnabled(False)
+        self.project_list_widget.setEnabled(False)
+        self.project_search_input.setEnabled(False)
         
         # 덮어쓰기 재추출이 아닐 때만 목록 상단에 "추출 중" 임시 항목 표시 (사용자 피드백 반영)
         if not (is_force_extract and skip_dialog):
@@ -784,7 +835,7 @@ class LrcEditor(QMainWindow):
             force_extract=is_force_extract,
             custom_id=target_custom_id
         )
-        self.extraction_thread.status_signal.connect(self.status_label.setText)
+        self.extraction_thread.status_signal.connect(self.update_status)
         self.extraction_thread.progress_signal.connect(self.update_progress)
         self.extraction_thread.finished_signal.connect(self.on_extraction_finished)
         self.extraction_thread.error_signal.connect(self.on_extraction_error)
@@ -793,11 +844,14 @@ class LrcEditor(QMainWindow):
     def _unlock_ui(self):
         """추출 완료/오류 시 UI 잠금 해제"""
         self.is_extracting = False
+        self.extraction_progress_widget = None
         self.extract_btn.setEnabled(True)
         self.save_project_btn.setEnabled(True)
         self.toggle_projects_btn.setEnabled(True)
         self.url_input.setEnabled(True)
         self.lyric_list.setEnabled(True)
+        self.project_list_widget.setEnabled(True)
+        self.project_search_input.setEnabled(True)
         self.progress_bar.hide()
         
         # 버튼 텍스트 및 스타일을 URL 입력창 상태에 맞게 자동 업데이트
@@ -857,6 +911,43 @@ class LrcEditor(QMainWindow):
         self._unlock_ui()
         self.status_label.setText("❌ 추출이 취소되었습니다.")
 
+    def show_error_dialog(self, title, message):
+        """드래그/복사가 가능한 프리미엄 오류 대화상자 표시"""
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(QMessageBox.Icon.Warning)
+        msg_box.setWindowTitle(title)
+        msg_box.setText(message)
+        
+        # 텍스트 마우스 드래그 선택 및 키보드 복사(Ctrl+C) 활성화
+        msg_box.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | 
+            Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        
+        # 클립보드 복사 버튼 및 확인 버튼 추가
+        copy_btn = msg_box.addButton("오류 복사", QMessageBox.ButtonRole.ActionRole)
+        ok_btn = msg_box.addButton("확인", QMessageBox.ButtonRole.AcceptRole)
+        msg_box.setDefaultButton(ok_btn)
+        
+        # 스타일 시트 적용 (다크 테마 및 버튼 디자인 일치)
+        msg_box.setStyleSheet("""
+            QMessageBox { background-color: #1e1e1e; color: #e0e0e0; }
+            QLabel { color: #e0e0e0; font-size: 13px; min-width: 300px; padding: 10px; }
+            QPushButton { background-color: #3e3e42; color: white; border: 1px solid #555; border-radius: 6px; padding: 6px 16px; font-weight: bold; min-width: 70px; }
+            QPushButton:hover { background-color: #007acc; border-color: #0098ff; }
+            QPushButton:pressed { background-color: #005a9e; }
+        """)
+        
+        # 복사 버튼 클릭 이벤트 핸들러
+        def copy_text():
+            QApplication.clipboard().setText(message)
+            copy_btn.setText("복사 완료! 👍")
+            copy_btn.setEnabled(False)
+            
+        copy_btn.clicked.connect(copy_text)
+        
+        msg_box.exec()
+
     def on_extraction_finished(self, video_id, title, audio_path, lrc_path):
         """3단계: 추출 완료 후 프로젝트 로드"""
         self._unlock_ui()
@@ -870,13 +961,21 @@ class LrcEditor(QMainWindow):
         """추출 중 에러 발생 시 처리"""
         self._unlock_ui()
         self.status_label.setText(f"⚠️ {error_message}")
-        QMessageBox.warning(self, "추출 오류", error_message)
+        self.show_error_dialog("추출 오류", error_message)
 
     def update_progress(self, val):
         """진행률 업데이트"""
         if self.progress_bar.maximum() == 0:
             self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(val)
+        if hasattr(self, 'extraction_progress_widget') and self.extraction_progress_widget:
+            self.extraction_progress_widget.set_progress(val)
+
+    def update_status(self, status_text):
+        """상태 라벨 및 진행률 표시 위젯의 텍스트 실시간 업데이트"""
+        self.status_label.setText(status_text)
+        if hasattr(self, 'extraction_progress_widget') and self.extraction_progress_widget:
+            self.extraction_progress_widget.set_status(status_text)
 
     # ========================================
     # 재생 제어
@@ -1166,6 +1265,9 @@ class LrcEditor(QMainWindow):
             # 추출 중 항목 클릭: 추출 실황 안내 표시
             self.lyric_list.clear()
             self.player.setSource(QUrl()) # 소스 해제
+            self.seek_slider.setRange(0, 0)
+            self.seek_slider.setValue(0)
+            self.time_label.setText("00:00.00 / 00:00.00")
             self.project_info_container.hide()
             return
         if video_id == "__home__":
@@ -1182,6 +1284,9 @@ class LrcEditor(QMainWindow):
         
         self.url_input.clear()
         self.player.setSource(QUrl()) # 소스를 비워 안전하게 파일 잠금 해제
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setValue(0)
+        self.time_label.setText("00:00.00 / 00:00.00")
         self.project_info_container.hide()
         
         # 가사 리스트 비우기
@@ -1277,8 +1382,11 @@ class LrcEditor(QMainWindow):
                         self.add_lyric_item(line.strip())
         self.update_lyrics_sync_data()
         
-        # 오디오 파일 로드 (불필요한 AudioOutput 재연결을 제거하여 Windows 디바이스 바인딩 붕괴 방지)
+        # 오디오 파일 로드
         self.player.setSource(QUrl())
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setValue(0)
+        self.time_label.setText("00:00.00 / 00:00.00")
         if os.path.exists(audio_path):
             self.player.setSource(QUrl.fromLocalFile(os.path.abspath(audio_path)))
         
@@ -1439,7 +1547,7 @@ class LrcEditor(QMainWindow):
                     self.current_project_path = project_dir
                     self.project_path_label.setText(project_dir)
         else:
-            QMessageBox.warning(self, "이름 변경 오류", message)
+            self.show_error_dialog("이름 변경 오류", message)
             # 실패 시, 목록을 다시 로드하여 위젯의 낙관적 UI 업데이트를 되돌림
             self._load_recent_projects()
 
@@ -1458,7 +1566,7 @@ class LrcEditor(QMainWindow):
             if success:
                 self.status_label.setText("✅ 프로젝트가 목록에서 삭제되었습니다.")
             else:
-                QMessageBox.warning(self, "삭제 오류", msg)
+                self.show_error_dialog("삭제 오류", msg)
                 
             self._load_recent_projects()
 
