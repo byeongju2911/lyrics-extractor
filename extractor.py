@@ -293,6 +293,8 @@ if __name__ == "__main__":
     parser.add_argument("--info-only", action="store_true", help="오디오/가사 다운로드 없이 정보만 가져옴")
     parser.add_argument("--force", action="store_true", help="기존 파일 캐시를 무시하고 강제로 다시 추출합니다.")
     parser.add_argument("--custom-id", help="중복 세션을 방지하기 위한 강제 커스텀 비디오 ID")
+    parser.add_argument("--model", default="large-v3", choices=["large-v3", "medium", "small"], help="Whisper AI 모델 크기")
+    parser.add_argument("--language", default="ko", choices=["ko", "en", "ja", "auto"], help="전사 언어 (auto는 자동 감지)")
 
     args = parser.parse_args()
     target_url = args.url
@@ -364,47 +366,57 @@ if __name__ == "__main__":
                 created_temp_audio_path = audio_path
 
             # 가사 추출 모델 로드
-            model_size = "large-v3"
+            model_size = args.model or "large-v3"
             try:
                 model_path = download_model(model_size, local_files_only=True)
-                print("[STATUS] 🤖 AI 모델 로딩 중...", flush=True)
+                print(f"[STATUS] 🤖 AI 모델({model_size}) 로딩 중...", flush=True)
             except Exception:
                 print(
                     f"[STATUS] 🤖 AI 모델({model_size}) 최초 다운로드 중... "
-                    "(약 1.5GB 이상, 수 분 소요될 수 있습니다. 창을 끄지 마세요!)",
+                    "(용량에 따라 수 분 소요될 수 있습니다. 창을 끄지 마세요!)",
                     flush=True,
                 )
                 model_path = download_model(model_size)
-                print("[STATUS] 🤖 AI 모델 다운로드 완료 및 로딩 중...", flush=True)
+                print(f"[STATUS] 🤖 AI 모델({model_size}) 다운로드 완료 및 로딩 중...", flush=True)
 
             model = load_whisper_model(model_path)
 
-            print("[STATUS] 🤖 2/2: AI 가사 추출 시작... (0%)", flush=True)
-            prompt = (
-                "한국어 노래 가사(찬송가/CCM) 정밀 전사입니다. "
-                "소리 나는 대로 적지 말고, 문장의 앞뒤 흐름을 파악하여 정확한 한글 맞춤법, "
-                "올바른 띄어쓰기, 조사를 엄격히 적용하십시오. 음악 소리나 간주에는 가사를 지어내지 마세요."
-            )
+            transcribe_lang = None if args.language == "auto" else args.language
+            print(f"[STATUS] 🤖 2/2: AI 가사 추출 시작 ({model_size}, {args.language})... (0%)", flush=True)
 
-            official_lyrics = fetch_official_lyrics(display_title)
-            if official_lyrics:
-                print(f"[STATUS] 📥 공식 가사 원문을 인터넷에서 참고용으로 확보했습니다! (길이: {len(official_lyrics)}자)", flush=True)
-                prompt += f"\n\n[참고 가사 원문]\n{official_lyrics[:600]}"
-            else:
-                print("[STATUS] ⚠️ 인터넷에서 공식 가사 원문을 찾지 못했습니다. 소리 분석만으로 정밀 추출을 진행합니다.", flush=True)
+            prompt = None
+            if transcribe_lang == "ko":
+                prompt = (
+                    "한국어 노래 가사(찬송가/CCM) 정밀 전사입니다. "
+                    "소리 나는 대로 적지 말고, 문장의 앞뒤 흐름을 파악하여 정확한 한글 맞춤법, "
+                    "올바른 띄어쓰기, 조사를 엄격히 적용하십시오. 음악 소리나 간주에는 가사를 지어내지 마세요."
+                )
+                official_lyrics = fetch_official_lyrics(display_title)
+                if official_lyrics:
+                    print(f"[STATUS] 📥 공식 가사 원문을 인터넷에서 참고용으로 확보했습니다! (길이: {len(official_lyrics)}자)", flush=True)
+                    prompt += f"\n\n[참고 가사 원문]\n{official_lyrics[:600]}"
+                else:
+                    print("[STATUS] ⚠️ 인터넷에서 공식 가사 원문을 찾지 못했습니다. 소리 분석만으로 정밀 추출을 진행합니다.", flush=True)
+            elif transcribe_lang == "en":
+                prompt = "Accurate song lyrics transcription. Do not hallucinate lyrics during instrumental sections."
+            elif transcribe_lang == "ja":
+                prompt = "正確な歌詞の文字起こしです。間奏や音楽のみの区間では歌詞を生成しないでください。"
 
             # segment.start만 사용하므로 불필요한 word_timestamps 연산은 비활성화하여 속도 향상
-            segments_generator, info = model.transcribe(
-                audio_path,
-                beam_size=8,
-                language="ko",
-                word_timestamps=False,
-                initial_prompt=prompt,
-                condition_on_previous_text=False,
-                repetition_penalty=1.15,
-                no_speech_threshold=0.6,
-                compression_ratio_threshold=2.4,
-            )
+            transcribe_kwargs = {
+                "beam_size": 8 if model_size == "large-v3" else 5,
+                "word_timestamps": False,
+                "condition_on_previous_text": False,
+                "repetition_penalty": 1.15,
+                "no_speech_threshold": 0.6,
+                "compression_ratio_threshold": 2.4,
+            }
+            if transcribe_lang is not None:
+                transcribe_kwargs["language"] = transcribe_lang
+            if prompt:
+                transcribe_kwargs["initial_prompt"] = prompt
+
+            segments_generator, info = model.transcribe(audio_path, **transcribe_kwargs)
 
             lrc_result = []
             total_duration = info.duration if (info.duration and info.duration > 0) else 1.0

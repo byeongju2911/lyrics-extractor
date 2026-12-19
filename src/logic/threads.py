@@ -16,7 +16,7 @@ class ExtractionThread(QThread):
     error_signal = pyqtSignal(str)                    # 에러 메시지
     info_signal = pyqtSignal(str, str, str)           # video_id, title, thumbnail_url
 
-    def __init__(self, url, display_title=None, thumbnail_url=None, force_extract=False, custom_id=None):
+    def __init__(self, url, display_title=None, thumbnail_url=None, force_extract=False, custom_id=None, model_size="large-v3", language="ko"):
         super().__init__()
         self.url = url
         self.display_title = display_title
@@ -27,6 +27,8 @@ class ExtractionThread(QThread):
         self.thumbnail_url = thumbnail_url
         self.force_extract = force_extract
         self.custom_id = custom_id
+        self.model_size = model_size or "large-v3"
+        self.language = language or "ko"
         self.process = None
         self.is_cancelled = False
 
@@ -130,6 +132,7 @@ class ExtractionThread(QThread):
             command = [python_exe, "-u", extractor_path, self.url]
             if self.display_title:
                 command.extend(["--title", self.display_title])
+                command.extend(["--model", self.model_size, "--language", self.language])
                 if self.thumbnail_url:
                     command.extend(["--thumbnail-url", self.thumbnail_url])
                 if getattr(self, "force_extract", False):

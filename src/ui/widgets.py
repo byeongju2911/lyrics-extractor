@@ -3,7 +3,7 @@ import os
 import httpx
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
                              QLineEdit, QSlider, QDialog, QPlainTextEdit, QFileDialog, QApplication, QMenu, QAbstractButton, QStyle, QStyleOptionSlider, QProgressBar)
-from PyQt6.QtCore import Qt, QEvent, QSize, pyqtSignal, QPoint, QObject, QThread, QPropertyAnimation, pyqtProperty, QEasingCurve, QRect
+from PyQt6.QtCore import Qt, QEvent, QSize, pyqtSignal, QPoint, QObject, QThread, QPropertyAnimation, pyqtProperty, QEasingCurve, QRect, QTimer
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen
 
 
@@ -151,9 +151,10 @@ class ClickableSlider(QSlider):
 # ==========================================
 class PreviewSaveDialog(QDialog):
     """최종 가사를 확인하고 저장하는 대화상자"""
-    def __init__(self, text, parent=None):
+    def __init__(self, text, parent=None, default_filename="lyrics.lrc"):
         super().__init__(parent)
-        self.setWindowTitle("최종 확인 및 저장")
+        self.default_filename = default_filename or "lyrics.lrc"
+        self.setWindowTitle("최종 확인 및 내보내기")
         self.setMinimumSize(600, 700)
         self.setStyleSheet("background-color: #1e1e1e; color: #ffffff;")
         
@@ -169,26 +170,64 @@ class PreviewSaveDialog(QDialog):
         layout.addWidget(self.text_edit)
         
         btn_layout = QHBoxLayout()
-        copy_btn = QPushButton("📋 전체 복사")
-        copy_btn.setFixedHeight(45)
-        copy_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; border: none; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
-        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.text_edit.toPlainText()))
+        self.copy_lrc_btn = QPushButton("📋 LRC 전체 복사")
+        self.copy_lrc_btn.setFixedHeight(45)
+        self.copy_lrc_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; border: none; padding: 0 12px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.copy_lrc_btn.clicked.connect(self.copy_lrc_text)
+
+        self.copy_plain_btn = QPushButton("📝 순수 가사만 복사")
+        self.copy_plain_btn.setToolTip("타임스탬프를 제거한 가사 텍스트만 복사합니다 (PPT·자막·악보용)")
+        self.copy_plain_btn.setFixedHeight(45)
+        self.copy_plain_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; border: none; padding: 0 12px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.copy_plain_btn.clicked.connect(self.copy_plain_lyrics)
         
         save_btn = QPushButton("💾 파일로 저장하기")
         save_btn.setFixedHeight(45)
-        save_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; font-weight: bold; border-radius: 6px; border: none; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
+        save_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 0 16px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
         save_btn.clicked.connect(self.save_to_file)
         
-        btn_layout.addWidget(copy_btn)
+        btn_layout.addWidget(self.copy_lrc_btn)
+        btn_layout.addWidget(self.copy_plain_btn)
         btn_layout.addWidget(save_btn)
         layout.addLayout(btn_layout)
+
+    def _flash_button_feedback(self, button, original_text, feedback_text="✅ 복사 완료!"):
+        button.setText(feedback_text)
+        QTimer.singleShot(1500, lambda: self._restore_button_text(button, original_text))
+
+    @staticmethod
+    def _restore_button_text(button, text):
+        try:
+            button.setText(text)
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    def strip_timestamps(lrc_text):
+        """LRC 텍스트에서 [MM:SS.CC] 타임스탬프를 제거한 순수 가사만 반환"""
+        plain_lines = []
+        for line in lrc_text.splitlines():
+            cleaned = re.sub(r'^\s*\[\d{2}:\d{2}\.\d{2,3}\]\s*', '', line).strip()
+            if cleaned:
+                plain_lines.append(cleaned)
+        return "\n".join(plain_lines)
+
+    def copy_lrc_text(self):
+        QApplication.clipboard().setText(self.text_edit.toPlainText())
+        self._flash_button_feedback(self.copy_lrc_btn, "📋 LRC 전체 복사", "✅ LRC 복사 완료!")
+
+    def copy_plain_lyrics(self):
+        plain_text = self.strip_timestamps(self.text_edit.toPlainText())
+        QApplication.clipboard().setText(plain_text)
+        self._flash_button_feedback(self.copy_plain_btn, "📝 순수 가사만 복사", "✅ 가사 복사 완료!")
         
     def save_to_file(self):
         """파일로 저장"""
-        path, _ = QFileDialog.getSaveFileName(self, "가사 저장", "lyrics.lrc", "LRC (*.lrc)")
+        path, _ = QFileDialog.getSaveFileName(self, "가사 저장", self.default_filename, "LRC (*.lrc);;Text (*.txt)")
         if path:
+            content = self.strip_timestamps(self.text_edit.toPlainText()) if path.lower().endswith(".txt") else self.text_edit.toPlainText()
             with open(path, "w", encoding="utf-8") as f:
-                f.write(self.text_edit.toPlainText())
+                f.write(content)
             self.accept()
 
 
@@ -299,8 +338,30 @@ class LyricRowWidget(QWidget):
         self.ts_input.installEventFilter(self)
         self.lyric_input.installEventFilter(self)
 
+        # 개별 줄 미세 싱크 조정 버튼 (-0.1s / +0.1s)
+        nudge_style = "QPushButton { background-color: #2f2f32; color: #aaa; border-radius: 4px; border: none; font-size: 11px; font-weight: bold; } QPushButton:hover { background-color: #4e4e52; color: white; } QPushButton:pressed { background-color: #252526; }"
+        self.nudge_minus_btn = QPushButton("−")
+        self.nudge_minus_btn.setFixedSize(20, 24)
+        self.nudge_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nudge_minus_btn.setToolTip("이 줄 0.1초 당기기 (-0.1s)")
+        self.nudge_minus_btn.setStyleSheet(nudge_style)
+        self.nudge_minus_btn.clicked.connect(lambda: self.nudge_timestamp(-100))
+
+        self.nudge_plus_btn = QPushButton("+")
+        self.nudge_plus_btn.setFixedSize(20, 24)
+        self.nudge_plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nudge_plus_btn.setToolTip("이 줄 0.1초 미루기 (+0.1s)")
+        self.nudge_plus_btn.setStyleSheet(nudge_style)
+        self.nudge_plus_btn.clicked.connect(lambda: self.nudge_timestamp(100))
+
+        if is_guide:
+            self.nudge_minus_btn.hide()
+            self.nudge_plus_btn.hide()
+
         layout.addWidget(self.jump_btn)
+        layout.addWidget(self.nudge_minus_btn)
         layout.addWidget(self.ts_input)
+        layout.addWidget(self.nudge_plus_btn)
         layout.addWidget(self.lyric_input, stretch=1)
 
         # 조작 버튼 (추가/삭제)
@@ -330,18 +391,39 @@ class LyricRowWidget(QWidget):
         layout.addLayout(btn_box)
 
     def eventFilter(self, source, event):
-        """입력 필드 포커스 이벤트 처리"""
-        # 가이드 모드일 때는 포커스 이벤트 스킵
+        """입력 필드 포커스 및 키보드 줄 이동/Esc 탈출 이벤트 처리"""
         if getattr(self, 'is_guide', False):
             return super().eventFilter(source, event)
+
+        if source in (self.ts_input, self.lyric_input) and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            mods = event.modifiers()
+            # Alt/Ctrl 조합이 없는 순수 방향키/Enter/Esc만 줄 이동으로 처리
+            if key == Qt.Key.Key_Escape:
+                self.sync_to_item()
+                source.clearFocus()
+                self.editor.setFocus()
+                return True
+            if mods == Qt.KeyboardModifier.NoModifier:
+                col = "ts" if source == self.ts_input else "lyric"
+                if key == Qt.Key.Key_Up:
+                    self.sync_to_item()
+                    self.editor.focus_adjacent_lyric_row(self.item, -1, col=col)
+                    return True
+                elif key == Qt.Key.Key_Down:
+                    self.sync_to_item()
+                    self.editor.focus_adjacent_lyric_row(self.item, 1, col=col)
+                    return True
+                elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and source == self.lyric_input:
+                    self.sync_to_item()
+                    self.editor.focus_adjacent_lyric_row(self.item, 1, col="lyric")
+                    return True
             
         if source == self.ts_input:
             if event.type() == QEvent.Type.FocusIn:
                 self.sync_time_btn.show()
                 self.editor.on_row_focus(self.item)
             elif event.type() == QEvent.Type.FocusOut:
-                # QTimer 딜레이를 쓰지 않고, 마우스가 현재 위젯 영역 밖일 때만 즉시 숨김으로써
-                # 이벤트 루프 프리징 버그(0.5초 프리징)를 물리적으로 완벽히 예방합니다.
                 if not self.underMouse():
                     self.sync_time_btn.hide()
         elif source == self.lyric_input:
@@ -480,6 +562,22 @@ class LyricRowWidget(QWidget):
 
         return "00:00.00"
 
+    def nudge_timestamp(self, delta_ms):
+        """이 줄의 타임스탬프를 delta_ms만큼 미세 조정 (-100ms / +100ms 등)"""
+        if getattr(self, 'is_guide', False):
+            return
+        formatted = self._format_timestamp(self.ts_input.text())
+        m = re.match(r'^(\d{2}):(\d{2})\.(\d{2})$', formatted)
+        if not m:
+            return
+        total_ms = (int(m.group(1)) * 60 + int(m.group(2))) * 1000 + int(m.group(3)) * 10
+        new_ms = max(0, total_ms + delta_ms)
+        new_ts = self.editor.format_time(new_ms)
+        self.ts_input.blockSignals(True)
+        self.ts_input.setText(new_ts)
+        self.ts_input.blockSignals(False)
+        self.sync_to_item()
+
     def sync_current_playback_time(self):
         """현재 오디오 재생 시각을 타임스탬프 창에 즉시 동기화 기입"""
         if getattr(self, 'is_guide', False):
@@ -492,26 +590,33 @@ class LyricRowWidget(QWidget):
             self.sync_to_item()
             self.editor.status_label.setText(f"⏱️ 현재 재생 시각({formatted_ts})이 가사에 성공적으로 동기화 기입되었습니다.")
 
-    def sync_to_item(self):
-        """입력 값을 아이템에 동기화"""
+    def sync_to_item(self, allow_sort=True):
+        """입력 값을 아이템에 동기화 (변경된 경우에만 Undo 기록 및 정렬/자동저장 수행)"""
         if getattr(self, 'is_guide', False):
-            return
+            return False
             
-        # [시간 폼 자동 완성 패치] 입력 완료 시 표준 포맷으로 자동 변환 성형
         raw_ts = self.ts_input.text()
         formatted_ts = self._format_timestamp(raw_ts)
         
-        # 위젯 입력창 텍스트 업데이트 (차단 루프 방지를 위해 신호 잠시 차단)
         self.ts_input.blockSignals(True)
         self.ts_input.setText(formatted_ts)
         self.ts_input.blockSignals(False)
         
         full_text = f"[{formatted_ts}] {self.lyric_input.text()}"
+        if self.item.text() == full_text:
+            return False
+
+        if hasattr(self.editor, "_push_undo_state"):
+            self.editor._push_undo_state()
+
         self.item.setText(full_text)
         
-        # [자동 정렬 패치] 동기화 후 시간 정렬 및 리스트 갱신 진행
-        self.editor.sort_lyrics_by_time()
+        if allow_sort:
+            self.editor.sort_lyrics_by_time(scroll_to_edited=True)
+        else:
+            self.editor.update_lyrics_sync_data()
         self.editor._trigger_autosave()
+        return True
 
 
 # ==========================================
@@ -521,13 +626,18 @@ class ProjectItemWidget(QWidget):
     """프로젝트 리스트의 한 줄을 표시하고 상호작용하는 위젯"""
     rename_requested = pyqtSignal(str, str) # video_id, new_name
     delete_requested = pyqtSignal(str)      # video_id
+    open_folder_requested = pyqtSignal(str) # video_id
+    open_url_requested = pyqtSignal(str)    # video_id
 
     def __init__(self, text, video_id, thumbnail_url, parent=None, is_pending=False, video_data=None):
         super().__init__(parent)
         self.video_id = video_id
+        self._rename_cancelled = False
+        self.video_url = (video_data or {}).get("url", "")
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet("background-color: transparent; color: #e0e0e0; font-weight: bold;")
+        self.setToolTip(text)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 5, 5, 5)
@@ -541,6 +651,7 @@ class ProjectItemWidget(QWidget):
 
         # 이름 라벨 및 입력 필드
         self.name_label = QLabel(text)
+        self.name_label.setToolTip(text)
         
         # 날짜 정보 추가
         self.date_label = QLabel()
@@ -569,6 +680,7 @@ class ProjectItemWidget(QWidget):
         self.name_input.setStyleSheet("background-color: #2d2d2d; border: 1px solid #007acc; color: white; padding: 6px 8px; border-radius: 4px;")
         self.name_input.hide()
         self.name_input.editingFinished.connect(self.finish_rename)
+        self.name_input.installEventFilter(self)
 
         # 이름 영역 컨테이너
         name_container = QWidget()
@@ -583,6 +695,7 @@ class ProjectItemWidget(QWidget):
         layout.addWidget(name_container, stretch=1)
 
         is_home = (video_id == "__home__")
+        self.menu = None
         
         # 추출 중(pending) 항목이나 홈 항목에는 메뉴 버튼 없음
         if not is_pending and not is_home:
@@ -594,7 +707,17 @@ class ProjectItemWidget(QWidget):
             """)
 
             self.menu = QMenu(self)
-            self.menu.setStyleSheet("QMenu { background-color: #2d2d2d; color: white; border: none; } QMenu::item:selected { background-color: #007acc; }")
+            self.menu.setStyleSheet("QMenu { background-color: #2d2d2d; color: white; border: 1px solid #3d3d3d; } QMenu::item { padding: 6px 14px; } QMenu::item:selected { background-color: #007acc; }")
+
+            open_folder_action = self.menu.addAction("📂 폴더 열기")
+            open_folder_action.triggered.connect(lambda: self.open_folder_requested.emit(self.video_id))
+
+            if self.video_url and self.video_url.startswith(("http://", "https://")):
+                open_url_action = self.menu.addAction("🌐 유튜브 원본 열기")
+                open_url_action.triggered.connect(lambda: self.open_url_requested.emit(self.video_id))
+
+            self.menu.addSeparator()
+
             rename_action = self.menu.addAction("✏️ 이름 변경")
             rename_action.triggered.connect(self.start_rename)
 
@@ -604,8 +727,25 @@ class ProjectItemWidget(QWidget):
             self.menu_button.clicked.connect(self.show_menu)
             layout.addWidget(self.menu_button)
 
+            # 항목 전체 우클릭 컨텍스트 메뉴 지원
+            self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.customContextMenuRequested.connect(self._show_context_menu)
+
         # 썸네일 로드
         self.load_thumbnail(thumbnail_url)
+
+    def _show_context_menu(self, pos):
+        if self.menu:
+            self.menu.exec(self.mapToGlobal(pos))
+
+    def eventFilter(self, source, event):
+        if source == self.name_input and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._rename_cancelled = True
+                self.name_input.hide()
+                self.name_label.show()
+                return True
+        return super().eventFilter(source, event)
 
     def load_thumbnail(self, url):
         """썸네일 로드: 로컬 파일이면 직접 읽고, URL이면 비동기 다운로드"""
@@ -686,6 +826,7 @@ class ProjectItemWidget(QWidget):
 
     def start_rename(self):
         """이름 변경 모드 시작"""
+        self._rename_cancelled = False
         self.name_label.hide()
         self.name_input.setText(self.name_label.text()) # 최신 텍스트로 설정
         self.name_input.show()
@@ -694,6 +835,12 @@ class ProjectItemWidget(QWidget):
 
     def finish_rename(self):
         """이름 변경 완료 및 신호 발생"""
+        if self._rename_cancelled:
+            self._rename_cancelled = False
+            self.name_input.hide()
+            self.name_label.show()
+            return
+
         new_name = self.name_input.text().strip()
         current_name = self.name_label.text()
         
@@ -702,6 +849,8 @@ class ProjectItemWidget(QWidget):
 
         if new_name and new_name != current_name:
             self.name_label.setText(new_name)
+            self.name_label.setToolTip(new_name)
+            self.setToolTip(new_name)
             self.rename_requested.emit(self.video_id, new_name)
         else:
             # 이름이 비어있거나 변경되지 않았으면, 라벨을 원래대로 복구
@@ -769,7 +918,18 @@ class ProjectNameDialog(QDialog):
         self.name_input.returnPressed.connect(self.accept_name)
 
     def load_thumbnail(self, url):
-        if not url or not url.startswith('http'):
+        if not url:
+            self.thumbnail_label.setText("썸네일을 찾을 수 없습니다.")
+            return
+
+        if os.path.isfile(url):
+            pixmap = QPixmap(url)
+            if not pixmap.isNull():
+                scaled_pixmap = pixmap.scaledToWidth(max(300, self.width() - 30), Qt.TransformationMode.SmoothTransformation)
+                self.thumbnail_label.setPixmap(scaled_pixmap)
+                return
+
+        if not url.startswith('http'):
             self.thumbnail_label.setText("썸네일을 찾을 수 없습니다.")
             return
 
