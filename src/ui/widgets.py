@@ -170,20 +170,20 @@ class PreviewSaveDialog(QDialog):
         layout.addWidget(self.text_edit)
         
         btn_layout = QHBoxLayout()
-        self.copy_lrc_btn = QPushButton("📋 LRC 전체 복사")
-        self.copy_lrc_btn.setFixedHeight(45)
-        self.copy_lrc_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; border: none; padding: 0 12px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.copy_lrc_btn = QPushButton("LRC 복사")
+        self.copy_lrc_btn.setFixedHeight(42)
+        self.copy_lrc_btn.setStyleSheet("QPushButton { background-color: #2f2f32; color: #e0e0e0; border-radius: 6px; border: 1px solid #3f3f44; padding: 0 14px; } QPushButton:hover { background-color: #3e3e42; color: white; } QPushButton:pressed { background-color: #252526; }")
         self.copy_lrc_btn.clicked.connect(self.copy_lrc_text)
 
-        self.copy_plain_btn = QPushButton("📝 순수 가사만 복사")
+        self.copy_plain_btn = QPushButton("순수 가사 복사")
         self.copy_plain_btn.setToolTip("타임스탬프를 제거한 가사 텍스트만 복사합니다 (PPT·자막·악보용)")
-        self.copy_plain_btn.setFixedHeight(45)
-        self.copy_plain_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; border: none; padding: 0 12px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.copy_plain_btn.setFixedHeight(42)
+        self.copy_plain_btn.setStyleSheet("QPushButton { background-color: #2f2f32; color: #e0e0e0; border-radius: 6px; border: 1px solid #3f3f44; padding: 0 14px; } QPushButton:hover { background-color: #3e3e42; color: white; } QPushButton:pressed { background-color: #252526; }")
         self.copy_plain_btn.clicked.connect(self.copy_plain_lyrics)
         
-        save_btn = QPushButton("💾 파일로 저장하기")
-        save_btn.setFixedHeight(45)
-        save_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 0 16px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
+        save_btn = QPushButton("파일로 저장")
+        save_btn.setFixedHeight(42)
+        save_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; font-weight: bold; border-radius: 6px; border: none; padding: 0 18px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
         save_btn.clicked.connect(self.save_to_file)
         
         btn_layout.addWidget(self.copy_lrc_btn)
@@ -214,12 +214,12 @@ class PreviewSaveDialog(QDialog):
 
     def copy_lrc_text(self):
         QApplication.clipboard().setText(self.text_edit.toPlainText())
-        self._flash_button_feedback(self.copy_lrc_btn, "📋 LRC 전체 복사", "✅ LRC 복사 완료!")
+        self._flash_button_feedback(self.copy_lrc_btn, "LRC 복사", "✓ 복사 완료")
 
     def copy_plain_lyrics(self):
         plain_text = self.strip_timestamps(self.text_edit.toPlainText())
         QApplication.clipboard().setText(plain_text)
-        self._flash_button_feedback(self.copy_plain_btn, "📝 순수 가사만 복사", "✅ 가사 복사 완료!")
+        self._flash_button_feedback(self.copy_plain_btn, "순수 가사 복사", "✓ 복사 완료")
         
     def save_to_file(self):
         """파일로 저장"""
@@ -273,28 +273,30 @@ class LyricRowWidget(QWidget):
         self.jump_btn = QPushButton("▶")
         self.jump_btn.setFixedSize(26, 26)
         self.jump_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.jump_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: #3498db; border-radius: 13px; font-size: 10px; border: none; } QPushButton:hover { background-color: #3498db; color: white; }")
+        self.jump_btn.setToolTip("이 위치부터 재생")
+        self.jump_btn.setStyleSheet("QPushButton { background-color: #2f2f32; color: #8ab4d8; border-radius: 13px; font-size: 9px; border: none; } QPushButton:hover { background-color: #007acc; color: white; }")
         self.jump_btn.clicked.connect(lambda: self.editor.item_clicked(self.item))
         if is_guide:
             self.jump_btn.hide()
 
-        # 타임스탬프 입력 (글씨 크기 12px 확대에 따른 가로 폭 95px 넉넉한 확장으로 텍스트 안 보임 버그 해결)
+        # 타임스탬프 입력
         self.ts_input = QLineEdit(ts_clean)
-        self.ts_input.setFixedWidth(95) # 가용 너비 95px로 대폭 확장하여 00:00.00 8글자 100% 노출 보증
+        self.ts_input.setFixedWidth(92)
         self.ts_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.ts_input.setStyleSheet("QLineEdit { background-color: #333; color: #3498db; border: none; border-radius: 4px; font-weight: bold; font-family: 'Consolas'; font-size: 12px; padding: 4px 22px 4px 4px; }")
+        self.ts_input.setStyleSheet("QLineEdit { background-color: #2b2b2e; color: #6cb4ee; border: none; border-radius: 4px; font-weight: bold; font-family: 'Consolas'; font-size: 12px; padding: 4px 20px 4px 4px; } QLineEdit:focus { background-color: #333338; }")
         self.ts_input.editingFinished.connect(self.sync_to_item)
         if is_guide:
             self.ts_input.hide()
 
-        # 실시간 기입 버튼 (⏱️) - ts_input 내부에 임베드
-        self.sync_time_btn = QPushButton("⏱️", self.ts_input)
-        self.sync_time_btn.setGeometry(71, 3, 20, 20) # 95px 너비에 맞춰 배치 (X=71)
+        # 실시간 기입 버튼 (⏱) - ts_input 내부에 임베드 (Hover/Focus 시 노출)
+        self.sync_time_btn = QPushButton("⏱", self.ts_input)
+        self.sync_time_btn.setGeometry(68, 3, 20, 20)
         self.sync_time_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_time_btn.setToolTip("현재 재생 시각 입력")
         self.sync_time_btn.setStyleSheet("""
             QPushButton { 
                 background-color: transparent; 
-                color: #3498db; 
+                color: #8ab4d8; 
                 border-radius: 3px; 
                 font-size: 11px; 
                 border: none; 
@@ -311,9 +313,7 @@ class LyricRowWidget(QWidget):
             }
         """)
         self.sync_time_btn.clicked.connect(self.sync_current_playback_time)
-        self.sync_time_btn.hide() # 기본적으로 숨김 처리 (호버/포커스 시 노출)
-        if is_guide:
-            self.sync_time_btn.hide()
+        self.sync_time_btn.hide()
 
         # 마우스 트래킹 활성화 (호버 감지용)
         self.setMouseTracking(True)
@@ -323,6 +323,7 @@ class LyricRowWidget(QWidget):
         self.is_spacing_check_enabled = False
         self.spacing_errors = []
         self.is_search_highlight = False
+        self._hover_controls = []
 
         # 가사 내용 입력
         self.lyric_input = QLineEdit(lyric_content)
@@ -338,8 +339,16 @@ class LyricRowWidget(QWidget):
         self.ts_input.installEventFilter(self)
         self.lyric_input.installEventFilter(self)
 
+        # Hover/Focus 시에만 표시할 보조 버튼 등록 헬퍼 (숨김 상태에서도 영역 유지해 흔들림 방지)
+        def register_hover_btn(btn):
+            sp = btn.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            btn.setSizePolicy(sp)
+            btn.hide()
+            self._hover_controls.append(btn)
+
         # 개별 줄 미세 싱크 조정 버튼 (-0.1s / +0.1s)
-        nudge_style = "QPushButton { background-color: #2f2f32; color: #aaa; border-radius: 4px; border: none; font-size: 11px; font-weight: bold; } QPushButton:hover { background-color: #4e4e52; color: white; } QPushButton:pressed { background-color: #252526; }"
+        nudge_style = "QPushButton { background-color: #2f2f32; color: #aaa; border-radius: 4px; border: none; font-size: 11px; font-weight: bold; } QPushButton:hover { background-color: #45454a; color: white; } QPushButton:pressed { background-color: #252526; }"
         self.nudge_minus_btn = QPushButton("−")
         self.nudge_minus_btn.setFixedSize(20, 24)
         self.nudge_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -357,6 +366,9 @@ class LyricRowWidget(QWidget):
         if is_guide:
             self.nudge_minus_btn.hide()
             self.nudge_plus_btn.hide()
+        else:
+            register_hover_btn(self.nudge_minus_btn)
+            register_hover_btn(self.nudge_plus_btn)
 
         layout.addWidget(self.jump_btn)
         layout.addWidget(self.nudge_minus_btn)
@@ -364,31 +376,51 @@ class LyricRowWidget(QWidget):
         layout.addWidget(self.nudge_plus_btn)
         layout.addWidget(self.lyric_input, stretch=1)
 
-        # 조작 버튼 (추가/삭제)
+        # 조작 버튼 (추가/삭제 - Hover/Focus 시에만 노출)
         btn_box = QHBoxLayout()
         btn_box.setSpacing(4)
         
         if not is_guide:
+            row_action_style = "QPushButton { background-color: #2f2f32; color: #bbb; border-radius: 4px; border: none; font-size: 10px; } QPushButton:hover { background-color: #45454a; color: white; } QPushButton:pressed { background-color: #252526; }"
             if is_first:
                 add_up_btn = QPushButton("▲+")
-                add_up_btn.setFixedSize(28, 26)
-                add_up_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: #aaa; border-radius: 4px; border: none; font-size: 9px; } QPushButton:hover { background-color: #4e4e52; color: white; } QPushButton:pressed { background-color: #2e2e32; }")
+                add_up_btn.setFixedSize(26, 24)
+                add_up_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                add_up_btn.setToolTip("위에 새 줄 추가")
+                add_up_btn.setStyleSheet(row_action_style)
                 add_up_btn.clicked.connect(lambda: self.editor.insert_new_line(self.item, above=True))
+                register_hover_btn(add_up_btn)
                 btn_box.addWidget(add_up_btn)
 
             add_down_btn = QPushButton("▼+")
-            add_down_btn.setFixedSize(28, 26)
-            add_down_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: #aaa; border-radius: 4px; border: none; font-size: 9px; } QPushButton:hover { background-color: #4e4e52; color: white; } QPushButton:pressed { background-color: #2e2e32; }")
+            add_down_btn.setFixedSize(26, 24)
+            add_down_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            add_down_btn.setToolTip("아래에 새 줄 추가")
+            add_down_btn.setStyleSheet(row_action_style)
             add_down_btn.clicked.connect(lambda: self.editor.insert_new_line(self.item, above=False))
+            register_hover_btn(add_down_btn)
             btn_box.addWidget(add_down_btn)
             
-            del_btn = QPushButton("🗑️")
-            del_btn.setFixedSize(28, 26)
-            del_btn.setStyleSheet("QPushButton { background-color: #3e3e42; border-radius: 4px; border: none; font-size: 12px; } QPushButton:hover { background-color: #e74c3c; }")
+            del_btn = QPushButton("✕")
+            del_btn.setFixedSize(26, 24)
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.setToolTip("이 줄 삭제 (Ctrl+Z로 복구 가능)")
+            del_btn.setStyleSheet("QPushButton { background-color: #2f2f32; color: #aaa; border-radius: 4px; border: none; font-size: 11px; font-weight: bold; } QPushButton:hover { background-color: #c0392b; color: white; }")
             del_btn.clicked.connect(lambda: self.editor.remove_line(self.item))
+            register_hover_btn(del_btn)
             btn_box.addWidget(del_btn)
         
         layout.addLayout(btn_box)
+
+    def _set_row_controls_visible(self, visible):
+        if getattr(self, 'is_guide', False):
+            return
+        self.sync_time_btn.setVisible(visible)
+        for btn in self._hover_controls:
+            btn.setVisible(visible)
+
+    def _has_row_focus(self):
+        return self.ts_input.hasFocus() or self.lyric_input.hasFocus()
 
     def eventFilter(self, source, event):
         """입력 필드 포커스 및 키보드 줄 이동/Esc 탈출 이벤트 처리"""
@@ -419,31 +451,25 @@ class LyricRowWidget(QWidget):
                     self.editor.focus_adjacent_lyric_row(self.item, 1, col="lyric")
                     return True
             
-        if source == self.ts_input:
+        if source in (self.ts_input, self.lyric_input):
             if event.type() == QEvent.Type.FocusIn:
-                self.sync_time_btn.show()
+                self._set_row_controls_visible(True)
                 self.editor.on_row_focus(self.item)
             elif event.type() == QEvent.Type.FocusOut:
-                if not self.underMouse():
-                    self.sync_time_btn.hide()
-        elif source == self.lyric_input:
-            if event.type() == QEvent.Type.FocusIn:
-                self.editor.on_row_focus(self.item)
+                if not self.underMouse() and not self._has_row_focus():
+                    self._set_row_controls_visible(False)
                 
         return super().eventFilter(source, event)
 
     def enterEvent(self, event):
-        """마우스가 가사 행 범위 안으로 진입 시 ⏱️ 버튼 즉시 노출"""
-        if not getattr(self, 'is_guide', False):
-            self.sync_time_btn.show()
+        """마우스가 가사 행 범위 안으로 진입 시 보조 편집 버튼 노출"""
+        self._set_row_controls_visible(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        """마우스가 가사 행 범위 밖으로 이탈 시 ⏱️ 버튼 즉시 숨김"""
-        if not getattr(self, 'is_guide', False):
-            # 입력 포커스가 ⏱️ 버튼이 들어있는 ts_input에 꽂혀 있을 때는 편의를 위해 계속 노출
-            if not self.ts_input.hasFocus():
-                self.sync_time_btn.hide()
+        """마우스가 가사 행 범위 밖으로 이탈 시 보조 편집 버튼 숨김"""
+        if not self._has_row_focus():
+            self._set_row_controls_visible(False)
         super().leaveEvent(event)
 
     def set_highlight(self, active):
@@ -643,15 +669,16 @@ class ProjectItemWidget(QWidget):
         layout.setContentsMargins(10, 5, 5, 5)
         layout.setSpacing(10)
 
-        # 썸네일 라벨
+        # 썸네일 라벨 (64x36 슬림 16:9 비율로 제목 표시 폭 확대)
         self.thumbnail_label = QLabel()
-        self.thumbnail_label.setFixedSize(80, 45)
+        self.thumbnail_label.setFixedSize(64, 36)
         self.thumbnail_label.setStyleSheet("background-color: #2d2d2d; border-radius: 4px;")
         self.thumbnail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         # 이름 라벨 및 입력 필드
         self.name_label = QLabel(text)
         self.name_label.setToolTip(text)
+        self.name_label.setMinimumWidth(0)
         
         # 날짜 정보 추가
         self.date_label = QLabel()
