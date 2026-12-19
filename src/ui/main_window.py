@@ -2,14 +2,16 @@ import sys
 import os
 import re
 import html
+import hashlib
+import webbrowser
 import urllib.parse
 
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QPushButton, QListWidget, QLabel, QLineEdit, QSlider, QComboBox, 
                              QStyle, QListWidgetItem, QProgressBar, QFrame, QSplitter, QMenu, QInputDialog, QMessageBox, QFileDialog, QAbstractItemView)
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
-from PyQt6.QtCore import QUrl, Qt, QSize, QTimer
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtCore import QUrl, Qt, QSize, QTimer, QSettings
+from PyQt6.QtGui import QPixmap, QKeySequence, QShortcut
 
 from src.ui.widgets import ClickableSlider, PreviewSaveDialog, LyricRowWidget, ProjectItemWidget, ProjectNameDialog, ToggleSwitch, ExtractionProgressWidget
 from src.logic.threads import ExtractionThread
@@ -45,7 +47,8 @@ class LrcEditor(QMainWindow):
         y = (screen_height - height) // 2
         
         self.setGeometry(x, y, width, height)
-        self.setMinimumSize(1024, 768)  # 최소 크기 지정
+        self.setMinimumSize(860, 620)  # 노트북/고DPI 화면에서도 하단 플레이어가 잘리지 않도록 최소 크기 완화
+        self.settings = QSettings("QuickLRC", "QuickLRCPro")
         
         # 캐시 및 데이터 관리자 초기화
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -57,8 +60,9 @@ class LrcEditor(QMainWindow):
         # 오디오 엔진 설정
         self._setup_audio()
         
-        # 신호 연결
+        # 신호 및 전역 단축키 연결
         self._connect_signals()
+        self._setup_shortcuts()
         
         # 데이터 초기화
         self.lyrics_data = []
@@ -67,12 +71,19 @@ class LrcEditor(QMainWindow):
         self.search_results = []
         self.current_search_idx = -1
         self.current_search_widget = None
+
+        # 실행 취소 / 다시 실행 스택
+        self._undo_stack = []
+        self._redo_stack = []
+        self._max_undo = 50
+        self._is_restoring_undo = False
         
         self.is_slider_dragging = False  # 슬라이더 드래그 상태
         
         # 현재 열린 비디오 정보
         self.current_video_id = None
         self.current_video_url = ""
+        self.current_project_title = ""
         self.current_project_path = None
         self.is_extracting = False
         self._pre_extraction_video_id = None
@@ -84,6 +95,9 @@ class LrcEditor(QMainWindow):
         
         # 파일 드래그 앤 드롭 활성화
         self.setAcceptDrops(True)
+
+        # 이전 사용자 설정 복원 (창 크기, 스플리터, 볼륨, 배속, 모델/언어 등)
+        self._restore_user_settings()
         
         # 최근 작업 목록 로드
         self._load_recent_projects()
@@ -108,7 +122,8 @@ class LrcEditor(QMainWindow):
         main_layout.setSpacing(0)
 
         # 스플리터로 사이드바와 메인 영역 분리
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = self.splitter
 
         # 사이드바 (프로젝트 목록)
         self.project_list_container = QFrame()
@@ -177,8 +192,33 @@ class LrcEditor(QMainWindow):
         top_layout = QHBoxLayout(top_container)
         
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("유튜브 URL 입력...")
+        self.url_input.setPlaceholderText("유튜브 URL 입력 후 Enter...")
+        self.url_input.setClearButtonEnabled(True)
         self.url_input.setStyleSheet("background-color: #2d2d2d; border: 1px solid #3d3d3d; color: white; padding: 10px; border-radius: 6px;")
+
+        # AI 모델 크기 & 언어 선택 콤보박스
+        combo_style = """
+            QComboBox { background-color: #2d2d2d; color: #e0e0e0; border: 1px solid #3d3d3d; border-radius: 6px; padding: 0 8px; font-size: 12px; height: 40px; }
+            QComboBox:hover { border-color: #007acc; }
+            QComboBox::drop-down { border: none; width: 16px; }
+            QComboBox QAbstractItemView { background-color: #252526; color: white; selection-background-color: #007acc; border: 1px solid #3d3d3d; }
+        """
+        self.model_combo = QComboBox()
+        self.model_combo.setToolTip("AI 모델 선택 (large-v3: 최고 품질 / medium: 균형 / small: 빠른 추출)")
+        self.model_combo.addItem("고품질 (large-v3)", "large-v3")
+        self.model_combo.addItem("균형 (medium)", "medium")
+        self.model_combo.addItem("빠름 (small)", "small")
+        self.model_combo.setFixedWidth(125)
+        self.model_combo.setStyleSheet(combo_style)
+
+        self.lang_combo = QComboBox()
+        self.lang_combo.setToolTip("가사 전사 언어 선택")
+        self.lang_combo.addItem("한국어", "ko")
+        self.lang_combo.addItem("자동감지", "auto")
+        self.lang_combo.addItem("영어", "en")
+        self.lang_combo.addItem("일본어", "ja")
+        self.lang_combo.setFixedWidth(82)
+        self.lang_combo.setStyleSheet(combo_style)
         
         self.toggle_projects_btn = QPushButton("☰") # 최근 프로젝트 여닫기용 햄버거 메뉴 아이콘
         self.toggle_projects_btn.setToolTip("프로젝트 목록 열기/닫기")
@@ -187,16 +227,20 @@ class LrcEditor(QMainWindow):
         self.extract_btn = QPushButton("🚀 가사 추출")
         self.extract_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
         
-        self.save_project_btn = QPushButton("💾 프로젝트 저장")
-        self.save_project_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
-        self.save_project_btn.hide() # 홈 화면에서는 저장 버튼 숨김 (상단바 미니멀 UX 적용)
+        self.save_project_btn = QPushButton("💾 저장")
+        self.save_project_btn.setToolTip("현재 프로젝트 저장 (Ctrl+S)")
+        self.save_project_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 12px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.save_project_btn.hide()
 
-        self.preview_save_btn = QPushButton("📄 미리보기/내보내기")
-        self.preview_save_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
+        self.preview_save_btn = QPushButton("📄 내보내기")
+        self.preview_save_btn.setToolTip("가사 미리보기 · LRC/순수가사 복사 · 파일 저장")
+        self.preview_save_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 12px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
         self.preview_save_btn.hide()
         
         top_layout.addWidget(self.toggle_projects_btn)
-        top_layout.addWidget(self.url_input)
+        top_layout.addWidget(self.url_input, stretch=1)
+        top_layout.addWidget(self.model_combo)
+        top_layout.addWidget(self.lang_combo)
         top_layout.addWidget(self.extract_btn)
         top_layout.addWidget(self.save_project_btn)
         top_layout.addWidget(self.preview_save_btn)
@@ -291,11 +335,49 @@ class LrcEditor(QMainWindow):
         
         spacing_layout.addWidget(spacing_label)
         spacing_layout.addWidget(self.spacing_switch)
+
+        # Undo / Redo 및 전체 싱크 일괄 조절 컨트롤
+        mini_btn_style = """
+            QPushButton { background-color: #3e3e42; color: #ddd; border-radius: 4px; padding: 4px 7px; font-size: 11px; font-weight: bold; border: none; }
+            QPushButton:hover { background-color: #4e4e52; color: white; }
+            QPushButton:pressed { background-color: #2e2e32; }
+            QPushButton:disabled { background-color: #252526; color: #555; }
+        """
+        self.undo_btn = QPushButton("↩️")
+        self.undo_btn.setToolTip("실행 취소 (Ctrl+Z)")
+        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_btn.setStyleSheet(mini_btn_style)
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.clicked.connect(self.undo_lyrics)
+
+        self.redo_btn = QPushButton("↪️")
+        self.redo_btn.setToolTip("다시 실행 (Ctrl+Y)")
+        self.redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.redo_btn.setStyleSheet(mini_btn_style)
+        self.redo_btn.setEnabled(False)
+        self.redo_btn.clicked.connect(self.redo_lyrics)
+
+        self.sync_minus_btn = QPushButton("-0.5s")
+        self.sync_minus_btn.setToolTip("전체 가사 타임스탬프 0.5초 당기기")
+        self.sync_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_minus_btn.setStyleSheet(mini_btn_style)
+        self.sync_minus_btn.clicked.connect(lambda: self.shift_all_timestamps(-500))
+
+        self.sync_plus_btn = QPushButton("+0.5s")
+        self.sync_plus_btn.setToolTip("전체 가사 타임스탬프 0.5초 미루기")
+        self.sync_plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_plus_btn.setStyleSheet(mini_btn_style)
+        self.sync_plus_btn.clicked.connect(lambda: self.shift_all_timestamps(500))
         
         lyric_header_layout.addWidget(self.lyric_title_label)
-        lyric_header_layout.addSpacing(10)
+        lyric_header_layout.addSpacing(8)
         lyric_header_layout.addWidget(self.search_container)
         lyric_header_layout.addStretch()
+        lyric_header_layout.addWidget(self.undo_btn)
+        lyric_header_layout.addWidget(self.redo_btn)
+        lyric_header_layout.addSpacing(4)
+        lyric_header_layout.addWidget(self.sync_minus_btn)
+        lyric_header_layout.addWidget(self.sync_plus_btn)
         lyric_header_layout.addWidget(self.spacing_toggle_container)
         lyric_header_layout.addWidget(self.auto_scroll_btn)
         
@@ -421,10 +503,25 @@ class LrcEditor(QMainWindow):
         self.time_label = QLabel("00:00.00 / 00:00.00")
         self.time_label.setStyleSheet("font-family: 'Consolas'; color: #888; font-size: 13px;")
         
+        seek_step_style = "QPushButton { background-color: #2d2d2d; color: #ddd; border-radius: 18px; border: none; font-size: 13px; font-weight: bold; } QPushButton:hover { background-color: #3e3e42; color: white; } QPushButton:pressed { background-color: #252526; }"
+        self.seek_back_btn = QPushButton("⏪")
+        self.seek_back_btn.setToolTip("5초 뒤로 (← / Alt+←)")
+        self.seek_back_btn.setFixedSize(36, 36)
+        self.seek_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.seek_back_btn.setStyleSheet(seek_step_style)
+
         self.play_btn = QPushButton()
         self.play_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.play_btn.setToolTip("재생 / 일시정지 (Space / Ctrl+Space)")
         self.play_btn.setFixedSize(50, 50)
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_btn.setStyleSheet("QPushButton { background-color: #007acc; border-radius: 25px; border: none; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
+
+        self.seek_fwd_btn = QPushButton("⏩")
+        self.seek_fwd_btn.setToolTip("5초 앞으로 (→ / Alt+→)")
+        self.seek_fwd_btn.setFixedSize(36, 36)
+        self.seek_fwd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.seek_fwd_btn.setStyleSheet(seek_step_style)
         
         # 배속 선택
         self.speed_combo = QComboBox()
@@ -458,7 +555,11 @@ class LrcEditor(QMainWindow):
 
         ctrl_layout.addWidget(self.time_label)
         ctrl_layout.addStretch()
+        ctrl_layout.addWidget(self.seek_back_btn)
+        ctrl_layout.addSpacing(8)
         ctrl_layout.addWidget(self.play_btn)
+        ctrl_layout.addSpacing(8)
+        ctrl_layout.addWidget(self.seek_fwd_btn)
         ctrl_layout.addStretch()
         ctrl_layout.addWidget(self.speed_combo)
         ctrl_layout.addLayout(vol_layout)
@@ -499,7 +600,9 @@ class LrcEditor(QMainWindow):
         self.extract_btn.clicked.connect(self._on_extract_btn_clicked)
         self.save_project_btn.clicked.connect(self.save_project)
         self.preview_save_btn.clicked.connect(self.show_preview)
+        self.seek_back_btn.clicked.connect(lambda: self.seek_relative(-5000))
         self.play_btn.clicked.connect(self.toggle_play)
+        self.seek_fwd_btn.clicked.connect(lambda: self.seek_relative(5000))
         self.toggle_projects_btn.clicked.connect(self.toggle_project_list_visibility)
         
         # 배속 및 음량 신호
@@ -510,6 +613,7 @@ class LrcEditor(QMainWindow):
         self.project_list_widget.itemClicked.connect(self._on_project_selected)
         self.project_search_input.textChanged.connect(self._filter_projects)
         self.url_input.textChanged.connect(self._on_url_text_changed)
+        self.url_input.returnPressed.connect(self._on_url_return_pressed)
         
         # 가사 리스트 클릭 신호
         self.lyric_list.itemClicked.connect(self._on_lyric_item_clicked)
@@ -519,6 +623,106 @@ class LrcEditor(QMainWindow):
         
         # 자동 스크롤 추적 플래그
         self._is_programmatic_scroll = False
+
+    def _setup_shortcuts(self):
+        """텍스트 편집 중에도 충돌 없이 동작하는 전역 단축키 설정"""
+        self._sc_play = QShortcut(QKeySequence("Ctrl+Space"), self)
+        self._sc_play.activated.connect(self.toggle_play)
+
+        self._sc_seek_back = QShortcut(QKeySequence("Alt+Left"), self)
+        self._sc_seek_back.activated.connect(lambda: self.seek_relative(-5000))
+
+        self._sc_seek_fwd = QShortcut(QKeySequence("Alt+Right"), self)
+        self._sc_seek_fwd.activated.connect(lambda: self.seek_relative(5000))
+
+        self._sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        self._sc_save.activated.connect(self.save_project)
+
+        self._sc_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._sc_find.activated.connect(self._focus_lyric_search)
+
+        self._sc_undo = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._sc_undo.activated.connect(self._handle_undo_shortcut)
+
+        self._sc_redo = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._sc_redo.activated.connect(self._handle_redo_shortcut)
+
+        self._sc_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._sc_redo_alt.activated.connect(self._handle_redo_shortcut)
+
+    def _restore_user_settings(self):
+        """이전 종료 시 저장된 창 크기, 볼륨, 배속, 모델/언어, 띄어쓰기 토글 복원"""
+        geom = self.settings.value("geometry")
+        if geom:
+            self.restoreGeometry(geom)
+
+        splitter_sizes = self.settings.value("splitter_sizes")
+        if splitter_sizes and isinstance(splitter_sizes, list) and len(splitter_sizes) == 2:
+            try:
+                self.splitter.setSizes([int(splitter_sizes[0]), int(splitter_sizes[1])])
+            except (ValueError, TypeError):
+                pass
+
+        vol = self.settings.value("volume", 50, type=int)
+        self.volume_slider.setValue(max(0, min(100, vol)))
+
+        speed = self.settings.value("speed", "1.00x", type=str)
+        if self.speed_combo.findText(speed) != -1:
+            self.speed_combo.setCurrentText(speed)
+
+        spacing_on = self.settings.value("spacing_check", False, type=bool)
+        if spacing_on:
+            self.spacing_switch.setChecked(True)
+            self.spacing_switch._position = 1
+
+        saved_model = self.settings.value("whisper_model", "large-v3", type=str)
+        m_idx = self.model_combo.findData(saved_model)
+        if m_idx != -1:
+            self.model_combo.setCurrentIndex(m_idx)
+
+        saved_lang = self.settings.value("whisper_lang", "ko", type=str)
+        l_idx = self.lang_combo.findData(saved_lang)
+        if l_idx != -1:
+            self.lang_combo.setCurrentIndex(l_idx)
+
+    def _save_user_settings(self):
+        """현재 사용자 환경 설정 저장"""
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("splitter_sizes", self.splitter.sizes())
+        self.settings.setValue("volume", self.volume_slider.value())
+        self.settings.setValue("speed", self.speed_combo.currentText())
+        self.settings.setValue("spacing_check", self.spacing_switch.isChecked())
+        self.settings.setValue("whisper_model", self._get_selected_model())
+        self.settings.setValue("whisper_lang", self._get_selected_language())
+
+    def _get_selected_model(self):
+        return self.model_combo.currentData() or "large-v3"
+
+    def _get_selected_language(self):
+        return self.lang_combo.currentData() or "ko"
+
+    def _focus_lyric_search(self):
+        """Ctrl+F: 가사 검색창으로 즉시 포커스"""
+        if self.lyric_container.isVisible():
+            self.lyric_search_input.setFocus()
+            self.lyric_search_input.selectAll()
+
+    def _on_url_return_pressed(self):
+        """URL 입력창에서 Enter 시 가사 추출 시작"""
+        if not getattr(self, "is_extracting", False):
+            self.start_extraction_info_fetch()
+
+    def seek_relative(self, delta_ms):
+        """현재 재생 위치에서 delta_ms만큼 앞/뒤로 이동"""
+        if self.player.source().isEmpty():
+            return
+        duration = self.player.duration()
+        target = self.player.position() + delta_ms
+        if duration > 0:
+            target = max(0, min(duration, target))
+        else:
+            target = max(0, target)
+        self.player.setPosition(target)
 
     def _on_scroll_value_changed(self, value):
         """사용자가 수동으로 스크롤하면 자동 스크롤을 해제합니다."""
@@ -566,13 +770,147 @@ class LrcEditor(QMainWindow):
         self.lyric_list.setItemWidget(item, row_widget)
 
     def remove_line(self, item):
-        """가사 줄 삭제"""
+        """가사 줄 삭제 (Undo 지원)"""
+        self._push_undo_state()
         self.lyric_list.takeItem(self.lyric_list.row(item))
         self.refresh_all_widgets()
         self._trigger_autosave()
+        self.status_label.setText("🗑️ 가사 줄이 삭제되었습니다. (Ctrl+Z로 되돌리기 가능)")
+
+    def _clear_undo_history(self):
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._update_undo_redo_ui()
+
+    def _update_undo_redo_ui(self):
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.setEnabled(bool(self._undo_stack))
+        if hasattr(self, "redo_btn"):
+            self.redo_btn.setEnabled(bool(self._redo_stack))
+
+    def _get_current_lyrics_snapshot(self):
+        return [self.lyric_list.item(i).text() for i in range(self.lyric_list.count())]
+
+    def _push_undo_state(self):
+        if getattr(self, "_is_restoring_undo", False) or getattr(self, "is_extracting", False):
+            return
+        snapshot = self._get_current_lyrics_snapshot()
+        if self._undo_stack and self._undo_stack[-1] == snapshot:
+            return
+        self._undo_stack.append(snapshot)
+        if len(self._undo_stack) > self._max_undo:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._update_undo_redo_ui()
+
+    def _apply_lyrics_snapshot(self, lines):
+        self._is_restoring_undo = True
+        try:
+            scroll_pos = self.lyric_list.verticalScrollBar().value()
+            self._clear_search_highlight()
+            self.search_results = []
+            self.current_search_idx = -1
+            self.search_count_label.setText("0/0")
+
+            self.active_widget = None
+            self.lyric_list.blockSignals(True)
+            self.lyric_list.clear()
+            for line in lines:
+                self.add_lyric_item(line)
+            self.lyric_list.blockSignals(False)
+            self.update_lyrics_sync_data()
+            self.lyric_list.verticalScrollBar().setValue(scroll_pos)
+            self._trigger_autosave()
+        finally:
+            self._is_restoring_undo = False
+
+    def _handle_undo_shortcut(self):
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit) and focused.isUndoAvailable():
+            focused.undo()
+            return
+        self.undo_lyrics()
+
+    def _handle_redo_shortcut(self):
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit) and focused.isRedoAvailable():
+            focused.redo()
+            return
+        self.redo_lyrics()
+
+    def undo_lyrics(self):
+        """가사 리스트 변경 실행 취소"""
+        if not self._undo_stack or self.is_extracting:
+            return
+        self._redo_stack.append(self._get_current_lyrics_snapshot())
+        prev_lines = self._undo_stack.pop()
+        self._apply_lyrics_snapshot(prev_lines)
+        self._update_undo_redo_ui()
+        self.status_label.setText("↩️ 이전 상태로 되돌렸습니다.")
+
+    def redo_lyrics(self):
+        """가사 리스트 변경 다시 실행"""
+        if not self._redo_stack or self.is_extracting:
+            return
+        self._undo_stack.append(self._get_current_lyrics_snapshot())
+        next_lines = self._redo_stack.pop()
+        self._apply_lyrics_snapshot(next_lines)
+        self._update_undo_redo_ui()
+        self.status_label.setText("↪️ 다시 실행했습니다.")
+
+    def shift_all_timestamps(self, delta_ms):
+        """전체 가사 타임스탬프를 일괄적으로 delta_ms만큼 이동"""
+        if self.is_extracting or self.lyric_list.count() == 0:
+            return
+        self._sync_focused_lyric_row(allow_sort=False)
+        self._push_undo_state()
+
+        shifted_lines = []
+        changed_count = 0
+        for i in range(self.lyric_list.count()):
+            text = self.lyric_list.item(i).text()
+            m = re.match(r'^\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)$', text)
+            if m:
+                minutes, seconds, ms_str, rest = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+                ms = int(ms_str) * 10 if len(ms_str) == 2 else int(ms_str)
+                total_ms = (minutes * 60 + seconds) * 1000 + ms
+                new_ms = max(0, total_ms + delta_ms)
+                shifted_lines.append(f"[{self.format_time(new_ms)}]{rest}")
+                changed_count += 1
+            else:
+                shifted_lines.append(text)
+
+        if changed_count > 0:
+            self._apply_lyrics_snapshot(shifted_lines)
+            sign = "+" if delta_ms >= 0 else ""
+            sec_str = f"{sign}{delta_ms / 1000:.1f}초"
+            self.status_label.setText(f"⏱️ 전체 가사 {changed_count}줄의 싱크를 {sec_str} 이동했습니다. (Ctrl+Z로 되돌리기)")
+
+    def focus_adjacent_lyric_row(self, current_item, delta, col="lyric"):
+        """키보드 ↑/↓/Enter로 위/아래 가사 줄 입력창으로 포커스 이동"""
+        row = self.lyric_list.row(current_item)
+        if row == -1:
+            return
+        target_row = row + delta
+        if not (0 <= target_row < self.lyric_list.count()):
+            return
+        target_item = self.lyric_list.item(target_row)
+        target_widget = self.lyric_list.itemWidget(target_item)
+        if not target_widget or getattr(target_widget, "is_guide", False):
+            return
+        self._is_programmatic_scroll = True
+        self.lyric_list.scrollToItem(target_item, QAbstractItemView.ScrollHint.EnsureVisible)
+        self._is_programmatic_scroll = False
+        self.lyric_list.setCurrentItem(target_item)
+        target_input = target_widget.ts_input if col == "ts" else target_widget.lyric_input
+        target_input.setFocus()
+        target_input.setCursorPosition(len(target_input.text()))
 
     def insert_new_line(self, target_item=None, above=False):
-        """새로운 가사 줄 추가 (사용자 지정 1, 2번 규칙 정밀 반영)"""
+        """새로운 가사 줄 추가 (사용자 지정 1, 2번 규칙 정밀 반영 + 새 줄 자동 포커스)"""
+        self._sync_focused_lyric_row(allow_sort=False)
+        self._push_undo_state()
+
         if target_item:
             row = self.lyric_list.row(target_item)
         else:
@@ -584,6 +922,7 @@ class LrcEditor(QMainWindow):
             else:
                 self.add_lyric_item("[00:00.00] ")
                 self.sort_lyrics_by_time()
+                self._focus_row_input(0)
                 self._trigger_autosave()
                 return
 
@@ -615,43 +954,61 @@ class LrcEditor(QMainWindow):
         
         # [규칙 1 & 2 지능형 시간 판별 로직]
         if prev_time is not None and next_time is not None:
-            # 위 아래 사이가 맞는 경우 -> 현재 시간으로 설정
             if has_audio and prev_time <= current_pos <= next_time:
                 target_ms = current_pos
             else:
-                # 위 아래 사이가 아닌 경우 -> +- 1초 계산
-                if above: # ▲+ 클릭 (이후 시간 - 1초 기준)
+                if above:
                     if next_time - 1000 >= prev_time:
                         target_ms = next_time - 1000
-                    else: # 1초 안에 다른 가사가 가로막고 있다면 그 사이 중간 시간으로
+                    else:
                         target_ms = (prev_time + next_time) // 2
-                else: # ▼+ 클릭 (이전 시간 + 1초 기준)
+                else:
                     if prev_time + 1000 <= next_time:
                         target_ms = prev_time + 1000
-                    else: # 1초 안에 다른 가사가 가로막고 있다면 그 사이 중간 시간으로
+                    else:
                         target_ms = (prev_time + next_time) // 2
                         
-        elif prev_time is not None: # 이전 시간만 있을 때 (리스트의 맨 밑에 추가할 때)
+        elif prev_time is not None:
             if has_audio and current_pos >= prev_time:
                 target_ms = current_pos
             else:
                 target_ms = prev_time + 1000
                 
-        elif next_time is not None: # 이후 시간만 있을 때 (리스트의 맨 위에 추가할 때)
+        elif next_time is not None:
             if has_audio and current_pos <= next_time:
                 target_ms = current_pos
             else:
                 target_ms = max(0, next_time - 1000)
                 
-        else: # 완전 비어있을 때
+        else:
             target_ms = max(0, current_pos) if has_audio else 0
 
-        # 밀리초를 타임스탬프 문자열로 성형
         new_ts = f"[{self.format_time(target_ms)}]"
+        new_line_text = f"{new_ts} "
 
-        self.add_lyric_item(f"{new_ts} ", index=idx)
+        self.add_lyric_item(new_line_text, index=idx)
         self.sort_lyrics_by_time()
+
+        # 방금 추가된 빈 줄로 자동 스크롤 및 포커스 이동
+        focus_idx = idx
+        if not (0 <= focus_idx < self.lyric_list.count() and self.lyric_list.item(focus_idx).text() == new_line_text):
+            for i in range(self.lyric_list.count()):
+                if self.lyric_list.item(i).text() == new_line_text:
+                    focus_idx = i
+                    break
+        self._focus_row_input(focus_idx)
         self._trigger_autosave()
+
+    def _focus_row_input(self, row_idx):
+        if 0 <= row_idx < self.lyric_list.count():
+            item = self.lyric_list.item(row_idx)
+            self._is_programmatic_scroll = True
+            self.lyric_list.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+            self._is_programmatic_scroll = False
+            self.lyric_list.setCurrentItem(item)
+            widget = self.lyric_list.itemWidget(item)
+            if widget and hasattr(widget, "lyric_input"):
+                widget.lyric_input.setFocus()
 
     def refresh_all_widgets(self):
         """모든 위젯 새로고침"""
@@ -667,37 +1024,176 @@ class LrcEditor(QMainWindow):
     # ========================================
     # 추출 기능 플로우
     # ========================================
+    def _extract_candidate_video_id(self, cleaned_url):
+        """네트워크 조회 전에 URL 또는 로컬 경로에서 즉시 video_id 후보 추출"""
+        if not cleaned_url:
+            return None
+        if os.path.isfile(cleaned_url):
+            norm_local = os.path.normcase(os.path.normpath(os.path.abspath(cleaned_url)))
+            return hashlib.md5(norm_local.encode("utf-8")).hexdigest()[:11]
+        try:
+            parsed = urllib.parse.urlparse(cleaned_url)
+            q = urllib.parse.parse_qs(parsed.query)
+            if "v" in q and q["v"]:
+                return q["v"][0]
+        except Exception:
+            pass
+        return None
+
+    def _prompt_duplicate_project(self, existing_project):
+        """중복 프로젝트 처리 선택 다이얼로그 표시"""
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("프로젝트 중복 알림")
+        msg_box.setText(f"이미 '{existing_project['display_title']}' 작업 내역이 존재합니다.\n어떻게 진행하시겠습니까?")
+
+        load_btn = msg_box.addButton("기존 곡 열기", QMessageBox.ButtonRole.AcceptRole)
+        reextract_btn = msg_box.addButton("덮어쓰고 다시 추출", QMessageBox.ButtonRole.ActionRole)
+        newsession_btn = msg_box.addButton("새 프로젝트로 추출", QMessageBox.ButtonRole.ActionRole)
+        msg_box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+        msg_box.setDefaultButton(load_btn)
+
+        msg_box.exec()
+        clicked = msg_box.clickedButton()
+        if clicked == load_btn:
+            return "load"
+        if clicked == reextract_btn:
+            return "overwrite"
+        if clicked == newsession_btn:
+            return "new_session"
+        return "cancel"
+
+    def _set_extraction_ui_locked(self, locked):
+        """추출 중 UI 잠금/해제 공통 제어"""
+        self.save_project_btn.setEnabled(not locked)
+        self.preview_save_btn.setEnabled(not locked)
+        self.model_combo.setEnabled(not locked)
+        self.lang_combo.setEnabled(not locked)
+        self.toggle_projects_btn.setEnabled(not locked)
+        self.url_input.setEnabled(not locked)
+        self.lyric_list.setEnabled(not locked)
+        self.project_list_widget.setEnabled(not locked)
+        self.project_search_input.setEnabled(not locked)
+
+    def _start_actual_extraction(self, url, display_title, thumbnail_url="", is_force_extract=False, target_custom_id=None, show_pending=True):
+        """실제 오디오 다운로드 및 Whisper 가사 추출 스레드 시작"""
+        if hasattr(self, 'home_guide_widget'):
+            self.home_guide_widget.hide()
+            if hasattr(self, 'lyric_container'): self.lyric_container.show()
+            else: self.lyric_list.show()
+
+        self.is_extracting = True
+        self.extract_btn.setText("❌ 추출 취소")
+        self.extract_btn.setStyleSheet("QPushButton { background-color: #e74c3c; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #ff6b6b; } QPushButton:pressed { background-color: #c0392b; }")
+        self.extract_btn.setEnabled(True)
+        self._set_extraction_ui_locked(True)
+
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.show()
+
+        self.lyric_list.clear()
+        progress_item = QListWidgetItem()
+        progress_item.setFlags(Qt.ItemFlag.NoItemFlags)
+        progress_item.setSizeHint(QSize(0, 500))
+        self.lyric_list.addItem(progress_item)
+
+        self.extraction_progress_widget = ExtractionProgressWidget()
+        self.lyric_list.setItemWidget(progress_item, self.extraction_progress_widget)
+        self.extraction_progress_widget.set_status("⏳ 추출 준비 중...")
+        self.extraction_progress_widget.set_progress(0)
+
+        self.player.setSource(QUrl())
+        self.seek_slider.setRange(0, 0)
+        self.seek_slider.setValue(0)
+        self.time_label.setText("00:00.00 / 00:00.00")
+        self.status_label.setText("⏳ 추출 준비 중...")
+
+        if show_pending:
+            self._pending_extraction_name = display_title
+            self._pending_thumbnail_url = thumbnail_url
+            self._add_pending_project_item(display_title, thumbnail_url)
+
+        self.extraction_thread = ExtractionThread(
+            url,
+            display_title=display_title,
+            thumbnail_url=thumbnail_url,
+            force_extract=is_force_extract,
+            custom_id=target_custom_id,
+            model_size=self._get_selected_model(),
+            language=self._get_selected_language(),
+        )
+        self.extraction_thread.status_signal.connect(self.update_status)
+        self.extraction_thread.progress_signal.connect(self.update_progress)
+        self.extraction_thread.finished_signal.connect(self.on_extraction_finished)
+        self.extraction_thread.error_signal.connect(self.on_extraction_error)
+        self.extraction_thread.start()
+
     def start_extraction_info_fetch(self):
-        """1단계: 영상 정보만 먼저 가져오기"""
+        """1단계: 즉시 캐시 중복 검사 후, 신규 곡일 때만 영상 정보 조회"""
         url = self.url_input.text().strip()
-        if not url:
+        if not url or url == "recovered_local_folder":
             return
 
         # 추출 시작 전 편집 중인 가사 즉시 저장 및 이전 프로젝트 기억 (취소/오류 시 복귀용)
         self._flush_pending_autosave()
         self._pre_extraction_video_id = self.current_video_id
+
+        cleaned_url = self._clean_youtube_url(url)
+        self.url_input.setText(cleaned_url)
+
+        # 네트워크 대기 없이 캐시 중복 즉시 확인
+        candidate_vid = self._extract_candidate_video_id(cleaned_url)
+        existing_project = self.cache_manager.check_duplicate(cleaned_url, video_id=candidate_vid)
+        if existing_project:
+            action = self._prompt_duplicate_project(existing_project)
+            if action == "load":
+                self._load_project_by_id(existing_project["video_id"])
+                return
+            elif action == "overwrite":
+                thumb = existing_project.get("thumbnail_url") or ""
+                self._start_actual_extraction(
+                    cleaned_url,
+                    display_title=existing_project["display_title"],
+                    thumbnail_url=thumb,
+                    is_force_extract=True,
+                    target_custom_id=None,
+                    show_pending=False,
+                )
+                return
+            elif action == "new_session":
+                import random, string
+                suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+                target_custom_id = f"{existing_project['video_id']}_{suffix}"
+                thumb_preview = existing_project.get("thumbnail_path") or existing_project.get("thumbnail_url") or ""
+                base_title = existing_project.get("original_title") or existing_project["display_title"]
+                dialog = ProjectNameDialog(base_title, thumb_preview, self)
+                if dialog.exec():
+                    new_name = dialog.get_name()
+                    self._start_actual_extraction(
+                        cleaned_url,
+                        display_title=new_name,
+                        thumbnail_url=existing_project.get("thumbnail_url") or "",
+                        is_force_extract=True,
+                        target_custom_id=target_custom_id,
+                        show_pending=True,
+                    )
+                else:
+                    self.status_label.setText("✅ 취소되었습니다.")
+                return
+            else:
+                self.status_label.setText("✅ 취소되었습니다.")
+                return
         
         # 홈 가이드 숨김 처리
         if hasattr(self, 'home_guide_widget'):
             self.home_guide_widget.hide()
             if hasattr(self, 'lyric_container'): self.lyric_container.show()
             else: self.lyric_list.show()
-        
-        cleaned_url = self._clean_youtube_url(url)
-        self.url_input.setText(cleaned_url) # 사용자에게 정리된 URL을 보여줌
             
         self.is_extracting = True
         self.extract_btn.setText("❌ 추출 취소")
         self.extract_btn.setStyleSheet("QPushButton { background-color: #e74c3c; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #ff6b6b; } QPushButton:pressed { background-color: #c0392b; }")
         self.extract_btn.setEnabled(True)
-        
-        self.save_project_btn.setEnabled(False)
-        self.preview_save_btn.setEnabled(False)
-        self.toggle_projects_btn.setEnabled(False)
-        self.url_input.setEnabled(False)
-        self.lyric_list.setEnabled(False)
-        self.project_list_widget.setEnabled(False)
-        self.project_search_input.setEnabled(False)
+        self._set_extraction_ui_locked(True)
         
         self.status_label.setText("🔍 영상 정보 조회 중...")
         self.progress_bar.setRange(0, 0)
@@ -769,7 +1265,7 @@ class LrcEditor(QMainWindow):
         """2단계: 정보 확인 후 이름 입력받고 실제 추출 시작"""
         url = self.url_input.text().strip()
 
-        # 중복 확인 (video_id 및 URL 모두 검사)
+        # 중복 확인 (비표준 URL 등 사전 검사에서 못 잡은 경우 최종 체크)
         existing_project = self.cache_manager.check_duplicate(url, video_id=video_id)
         is_force_extract = False
         target_custom_id = None
@@ -777,29 +1273,16 @@ class LrcEditor(QMainWindow):
         new_name = None
         
         if existing_project:
-            msg_box = QMessageBox(self)
-            msg_box.setWindowTitle("프로젝트 중복 알림")
-            msg_box.setText(f"이미 '{existing_project['display_title']}' 작업 내역이 존재합니다.\n어떻게 진행하시겠습니까?")
-            
-            load_btn = msg_box.addButton("기존 곡 열기", QMessageBox.ButtonRole.AcceptRole)
-            reextract_btn = msg_box.addButton("덮어쓰고 다시 추출", QMessageBox.ButtonRole.ActionRole)
-            newsession_btn = msg_box.addButton("새 프로젝트로 추출", QMessageBox.ButtonRole.ActionRole)
-            cancel_btn = msg_box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
-            msg_box.setDefaultButton(load_btn)
-            
-            msg_box.exec()
-            
-            if msg_box.clickedButton() == load_btn:
+            action = self._prompt_duplicate_project(existing_project)
+            if action == "load":
                 self._unlock_ui()
                 self._load_project_by_id(existing_project['video_id'])
                 return
-            elif msg_box.clickedButton() == reextract_btn:
-                # 덮어쓰기: ID는 유지하고 내용물만 다시 추출, 대화상자 스킵
+            elif action == "overwrite":
                 is_force_extract = True
                 skip_dialog = True
                 new_name = existing_project['display_title']
-            elif msg_box.clickedButton() == newsession_btn:
-                # 새 세션: 고유한 ID를 부여하여 완전히 분리된 프로젝트로 저장
+            elif action == "new_session":
                 is_force_extract = True
                 import random, string
                 suffix = ''.join(random.choices(string.ascii_lowercase + string.digits, k=4))
@@ -810,7 +1293,6 @@ class LrcEditor(QMainWindow):
                 self._restore_view_after_cancelled_extraction("✅ 취소되었습니다.")
                 return
 
-        # 새 이름 입력 다이얼로그
         if not skip_dialog:
             dialog = ProjectNameDialog(original_title, thumbnail_url, self)
             if dialog.exec():
@@ -820,65 +1302,21 @@ class LrcEditor(QMainWindow):
                 self._restore_view_after_cancelled_extraction("✅ 취소되었습니다.")
                 return
 
-        self.lyric_list.clear()
-        # 가사 리스트 영역에 진행률 표시 위젯 장착
-        progress_item = QListWidgetItem()
-        progress_item.setFlags(Qt.ItemFlag.NoItemFlags)
-        progress_item.setSizeHint(QSize(0, 500))
-        self.lyric_list.addItem(progress_item)
-        
-        self.extraction_progress_widget = ExtractionProgressWidget()
-        self.lyric_list.setItemWidget(progress_item, self.extraction_progress_widget)
-        self.extraction_progress_widget.set_status("⏳ 추출 준비 중...")
-        self.extraction_progress_widget.set_progress(0)
-
-        self.player.setSource(QUrl()) # 소스를 비워 파일 잠금 안전 해제
-        self.seek_slider.setRange(0, 0)
-        self.seek_slider.setValue(0)
-        self.time_label.setText("00:00.00 / 00:00.00")
-        self.status_label.setText("⏳ 추출 준비 중...")
-        
-        # 추출 중 UI 잠금 (취소 지원을 위해 extract_btn은 활성화 상태 유지)
-        self.extract_btn.setEnabled(True)
-        self.save_project_btn.setEnabled(False)
-        self.preview_save_btn.setEnabled(False)
-        self.toggle_projects_btn.setEnabled(False)
-        self.url_input.setEnabled(False)
-        self.lyric_list.setEnabled(False)
-        self.project_list_widget.setEnabled(False)
-        self.project_search_input.setEnabled(False)
-        
-        # 덮어쓰기 재추출이 아닐 때만 목록 상단에 "추출 중" 임시 항목 표시 (사용자 피드백 반영)
-        if not (is_force_extract and skip_dialog):
-            self._pending_extraction_name = new_name
-            self._pending_thumbnail_url = thumbnail_url
-            self._add_pending_project_item(new_name, thumbnail_url)
-        
-        self.extraction_thread = ExtractionThread(
-            url, 
-            display_title=new_name, 
-            thumbnail_url=thumbnail_url, 
-            force_extract=is_force_extract,
-            custom_id=target_custom_id
+        self._start_actual_extraction(
+            url,
+            display_title=new_name,
+            thumbnail_url=thumbnail_url,
+            is_force_extract=is_force_extract,
+            target_custom_id=target_custom_id,
+            show_pending=not (is_force_extract and skip_dialog),
         )
-        self.extraction_thread.status_signal.connect(self.update_status)
-        self.extraction_thread.progress_signal.connect(self.update_progress)
-        self.extraction_thread.finished_signal.connect(self.on_extraction_finished)
-        self.extraction_thread.error_signal.connect(self.on_extraction_error)
-        self.extraction_thread.start()
             
     def _unlock_ui(self):
         """추출 완료/오류 시 UI 잠금 해제"""
         self.is_extracting = False
         self.extraction_progress_widget = None
         self.extract_btn.setEnabled(True)
-        self.save_project_btn.setEnabled(True)
-        self.preview_save_btn.setEnabled(True)
-        self.toggle_projects_btn.setEnabled(True)
-        self.url_input.setEnabled(True)
-        self.lyric_list.setEnabled(True)
-        self.project_list_widget.setEnabled(True)
-        self.project_search_input.setEnabled(True)
+        self._set_extraction_ui_locked(False)
         self.progress_bar.hide()
         
         # 버튼 텍스트 및 스타일을 URL 입력창 상태에 맞게 자동 업데이트
@@ -1142,9 +1580,11 @@ class LrcEditor(QMainWindow):
     # 미리보기 및 저장
     # ========================================
     def show_preview(self):
-        """미리보기 창 표시"""
+        """미리보기 및 내보내기 창 표시 (현재 곡명을 기본 파일명으로 지정)"""
+        self._sync_focused_lyric_row(allow_sort=False)
         text = "\n".join([self.lyric_list.item(i).text() for i in range(self.lyric_list.count())])
-        PreviewSaveDialog(text, self).exec()
+        safe_stem = self.cache_manager._get_safe_filename(self.current_project_title) or "lyrics"
+        PreviewSaveDialog(text, self, default_filename=f"{safe_stem}.lrc").exec()
 
     def update_lyrics_sync_data(self):
         """가사 동기화 데이터 업데이트"""
@@ -1157,7 +1597,7 @@ class LrcEditor(QMainWindow):
                 ms = int(ms_str) * 10 if len(ms_str) == 2 else int(ms_str)
                 self.lyrics_data.append({'time': (m * 60 + s) * 1000 + ms, 'item': item})
 
-    def sort_lyrics_by_time(self):
+    def sort_lyrics_by_time(self, scroll_to_edited=False):
         """가사 리스트를 타임스탬프 시간순으로 자동 정렬"""
         # clear() 이후 C++ 삭제 객체 접근(RuntimeError)을 막기 위해 미리 텍스트 문자열만 복사해 둠
         current_item = self.lyric_list.currentItem()
@@ -1217,10 +1657,15 @@ class LrcEditor(QMainWindow):
             
             self.lyric_list.blockSignals(False)
             self.update_lyrics_sync_data()
-            self.lyric_list.verticalScrollBar().setValue(scroll_pos)
             
             if target_restore_item:
                 self.lyric_list.setCurrentItem(target_restore_item)
+                if scroll_to_edited:
+                    self._is_programmatic_scroll = True
+                    self.lyric_list.scrollToItem(target_restore_item, QAbstractItemView.ScrollHint.PositionAtCenter)
+                    self._is_programmatic_scroll = False
+                else:
+                    self.lyric_list.verticalScrollBar().setValue(scroll_pos)
                 row_widget = self.lyric_list.itemWidget(target_restore_item)
                 if row_widget:
                     if active_col == "ts":
@@ -1229,6 +1674,8 @@ class LrcEditor(QMainWindow):
                     elif active_col == "lyric":
                         row_widget.lyric_input.setFocus()
                         row_widget.lyric_input.setCursorPosition(cursor_pos)
+            else:
+                self.lyric_list.verticalScrollBar().setValue(scroll_pos)
         else:
             self.update_lyrics_sync_data()
 
@@ -1280,6 +1727,8 @@ class LrcEditor(QMainWindow):
             widget = ProjectItemWidget(display_text, video_id, thumbnail, self, video_data=video)
             widget.rename_requested.connect(self._handle_rename_request)
             widget.delete_requested.connect(self._handle_delete_request)
+            widget.open_folder_requested.connect(self._handle_open_folder_request)
+            widget.open_url_requested.connect(self._handle_open_url_request)
             
             item.setSizeHint(QSize(0, 70)) # 위젯 높이 설정 (썸네일 및 날짜 포함)
             self.project_list_widget.addItem(item)
@@ -1312,12 +1761,25 @@ class LrcEditor(QMainWindow):
         if video_id:
             self._load_project_by_id(video_id)
 
+    def _set_lyric_header_title(self, title=""):
+        """사이드바를 접어도 현재 편집 중인 곡명을 알 수 있도록 가사 상단 제목 갱신"""
+        if title:
+            short_title = title if len(title) <= 28 else title[:27] + "…"
+            self.lyric_title_label.setText(f"📝 {short_title}")
+            self.lyric_title_label.setToolTip(title)
+        else:
+            self.lyric_title_label.setText("📝 추출된 가사")
+            self.lyric_title_label.setToolTip("")
+
     def _load_home_view(self):
         """처음 홈 화면(가이드 안내 및 비워진 상태)으로 이동"""
         self._flush_pending_autosave()
+        self._clear_undo_history()
         self.current_video_id = None
         self.current_video_url = ""
+        self.current_project_title = ""
         self.current_project_path = None
+        self._set_lyric_header_title("")
         
         self.url_input.clear()
         self.player.setSource(QUrl()) # 소스를 비워 안전하게 파일 잠금 해제
@@ -1397,6 +1859,7 @@ class LrcEditor(QMainWindow):
     def _load_project_by_id(self, video_id):
         """video_id를 기반으로 프로젝트 로드"""
         self._flush_pending_autosave()
+        self._clear_undo_history()
         video_data = self.cache_manager.get_video_by_id(video_id)
         if not video_data:
             self.status_label.setText("⚠️ 프로젝트 정보를 찾을 수 없습니다.")
@@ -1417,7 +1880,10 @@ class LrcEditor(QMainWindow):
             self.preview_save_btn.show()
 
         self.current_video_id = video_id
-        self.current_video_url = video_data.get("url", "")
+        raw_url = video_data.get("url", "")
+        self.current_video_url = "" if raw_url == "recovered_local_folder" else raw_url
+        self.current_project_title = video_data.get("display_title", "Unknown")
+        self._set_lyric_header_title(self.current_project_title)
         lyrics_path = video_data.get("lyrics_path", "")
         audio_path = video_data.get("audio_path", "")
 
@@ -1425,7 +1891,7 @@ class LrcEditor(QMainWindow):
         project_dir = video_data.get("project_folder") or (os.path.dirname(lyrics_path) if lyrics_path else "")
         if project_dir and os.path.isdir(project_dir):
             self.current_project_path = project_dir
-            self._set_project_info_links(project_dir, self.current_video_url)
+            self._set_project_info_links(project_dir, raw_url)
             self.project_info_container.show()
         else:
             self.project_info_container.hide()
@@ -1455,8 +1921,8 @@ class LrcEditor(QMainWindow):
         # 프로젝트 로드 시 재생 상태 초기화
         self.play_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
         
-        self.status_label.setText(f"✅ 로드됨: {video_data.get('display_title', 'Unknown')}")
-        self.url_input.setText(video_data.get("url", ""))
+        self.status_label.setText(f"✅ 로드됨: {self.current_project_title}")
+        self.url_input.setText(self.current_video_url)
 
         # 현재 로드된 프로젝트를 목록에서 선택된 것으로 표시
         for i in range(self.project_list_widget.count()):
@@ -1570,20 +2036,44 @@ class LrcEditor(QMainWindow):
                 widget.set_search_highlight(True)
                 self.current_search_widget = widget
 
+    def _sync_focused_lyric_row(self, allow_sort=False):
+        """현재 포커스된 가사 행(QLineEdit)의 미확정 입력을 즉시 아이템에 반영"""
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit):
+            parent = focused.parent()
+            if hasattr(parent, "sync_to_item"):
+                return bool(parent.sync_to_item(allow_sort=allow_sort))
+        return False
+
     def save_project(self):
         """현재 프로젝트를 수동으로 저장"""
         if self.current_video_id:
-            # 편집 중인 QLineEdit 포커스 내용을 먼저 동기화
-            focused = QApplication.focusWidget()
-            if isinstance(focused, QLineEdit):
-                parent = focused.parent()
-                if hasattr(parent, "sync_to_item"):
-                    parent.sync_to_item()
+            self._sync_focused_lyric_row(allow_sort=True)
             self._autosave_timer.stop()
             self._autosave_lyrics()
             self.status_label.setText("✅ 프로젝트가 수동으로 저장되었습니다.")
         else:
             self.status_label.setText("⚠️ 저장할 프로젝트가 열려있지 않습니다.")
+
+    def _handle_open_folder_request(self, video_id):
+        """사이드바 우클릭/메뉴에서 해당 프로젝트 폴더 열기"""
+        video_data = self.cache_manager.get_video_by_id(video_id)
+        if not video_data:
+            return
+        folder = video_data.get("project_folder") or os.path.dirname(video_data.get("lyrics_path", ""))
+        if folder and os.path.isdir(folder):
+            os.startfile(folder)
+        else:
+            self.status_label.setText("⚠️ 프로젝트 폴더를 찾을 수 없습니다.")
+
+    def _handle_open_url_request(self, video_id):
+        """사이드바 우클릭/메뉴에서 해당 프로젝트의 원본 유튜브 링크 열기"""
+        video_data = self.cache_manager.get_video_by_id(video_id)
+        if not video_data:
+            return
+        url = video_data.get("url", "")
+        if url and url.startswith(("http://", "https://")):
+            webbrowser.open(url)
 
     def _handle_rename_request(self, video_id, new_name):
         """ProjectItemWidget에서 이름 변경 요청 처리"""
@@ -1603,6 +2093,8 @@ class LrcEditor(QMainWindow):
         if success:
             self.status_label.setText(f"✅ 이름 변경 완료: {new_name}")
             if is_current:
+                self.current_project_title = new_name
+                self._set_lyric_header_title(new_name)
                 video_data = self.cache_manager.get_video_by_id(video_id)
                 if video_data:
                     project_dir = video_data.get("project_folder") or os.path.dirname(video_data.get("lyrics_path", ""))
@@ -1652,9 +2144,11 @@ class LrcEditor(QMainWindow):
         self.project_list_container.setVisible(not is_visible)
     
     def _flush_pending_autosave(self):
-        """대기 중인 자동 저장 타이머가 있으면 즉시 저장"""
-        if hasattr(self, "_autosave_timer") and self._autosave_timer.isActive():
-            self._autosave_timer.stop()
+        """포커스된 마지막 편집 줄과 대기 중인 자동 저장 타이머를 즉시 저장"""
+        changed = self._sync_focused_lyric_row(allow_sort=False)
+        if changed or (hasattr(self, "_autosave_timer") and self._autosave_timer.isActive()):
+            if hasattr(self, "_autosave_timer"):
+                self._autosave_timer.stop()
             self._autosave_lyrics()
 
     def _trigger_autosave(self):
@@ -1672,8 +2166,9 @@ class LrcEditor(QMainWindow):
                 self.status_label.setText("⚠️ 저장 실패")
 
     def closeEvent(self, event):
-        """앱 종료 시 자동 저장 플러시 및 백그라운드 스레드/프로세스 안전 정리"""
+        """앱 종료 시 설정·자동저장 플러시 및 백그라운드 스레드/프로세스 안전 정리"""
         self._flush_pending_autosave()
+        self._save_user_settings()
 
         if hasattr(self, "info_thread") and self.info_thread and self.info_thread.isRunning():
             self.info_thread.cancel()
