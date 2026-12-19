@@ -390,9 +390,15 @@ class LyricRowWidget(QWidget):
         self.spacing_errors = []
         if self.is_spacing_check_enabled:
             text = self.lyric_input.text()
-            # 1. 조사 분리 오류 (예: "사랑을 하 는", "나 는")
-            matches = re.finditer(r'([가-힣]+)\s+(은|는|이|가|을|를|의|에|에게|에서|로|으로|와|과|도|만|부터|까지|마저|조차|요)(?=\s|$|\W)', text)
-            for m in matches:
+            # 1-A. 단독어로 거의 쓰이지 않는 조사 분리 오류 (예: "사랑 을", "나 는", "주님 께서")
+            strict_particles = r'은|는|을|를|의|에|에게|에서|으로|부터|까지|마저|조차|께|께서|한테|처럼|보다|마다|밖에'
+            for m in re.finditer(rf'([가-힣]+)\s+({strict_particles})(?=\s|$|[^\w가-힣])', text):
+                self.spacing_errors.append(f"'{m.group(1)} {m.group(2)}' -> '{m.group(1)}{m.group(2)}'")
+
+            # 1-B. 관형사/명사로도 쓰이는 '이/가/로/와/과/도/만/요'는 뒤에 한글 명사가 오지 않는 문장 끝/구두점 앞에서만 검출
+            # ("하나님 이 땅에", "만 왕의 왕" 같은 정상 표현 오탐 방지)
+            context_particles = r'이|가|로|와|과|도|만|요'
+            for m in re.finditer(rf'([가-힣]+)\s+({context_particles})(?=$|[,.!?])', text):
                 self.spacing_errors.append(f"'{m.group(1)} {m.group(2)}' -> '{m.group(1)}{m.group(2)}'")
                 
             # 2. 띄어쓰기 없이 너무 긴 단어
@@ -434,70 +440,43 @@ class LyricRowWidget(QWidget):
         ts = ts_text.strip()
         if not ts:
             return "00:00.00"
-            
-        # 대괄호가 있으면 제거
-        ts = ts.replace("[", "").replace("]", "")
-        
-        # 1. 오직 숫자만 나열된 경우 (예: "014250" -> "01:42.50")
+
+        # 대괄호 제거
+        ts = ts.replace("[", "").replace("]", "").strip()
+
+        def normalize_mm_ss_cs(m, s, cs):
+            m += s // 60
+            s = s % 60
+            cs = max(0, min(99, cs))
+            return f"{m:02d}:{s:02d}.{cs:02d}"
+
+        # 1. 오직 숫자만 나열된 경우 (예: "15", "0120", "014250")
         if ts.isdigit():
             if len(ts) <= 2:
-                # 초만 입력 (예: "15" -> "00:15.00")
-                sec = int(ts)
-                return f"{sec//60:02d}:{sec%60:02d}.00"
+                return normalize_mm_ss_cs(0, int(ts), 0)
             elif len(ts) <= 4:
-                # 분초 입력 (예: "0120" -> "01:20.00")
-                m = int(ts[:-2])
-                s = int(ts[-2:])
-                return f"{m:02d}:{s:02d}.00"
+                return normalize_mm_ss_cs(int(ts[:-2]), int(ts[-2:]), 0)
             else:
-                # 전체 나열 (예: "014250" -> "01:42.50")
-                m = int(ts[:-4])
-                s = int(ts[-4:-2])
-                ms = int(ts[-2:])
-                return f"{m:02d}:{s:02d}.{ms:02d}"
+                return normalize_mm_ss_cs(int(ts[:-4]), int(ts[-4:-2]), int(ts[-2:]))
 
-        # 2. 기호 파싱 및 보정
-        parts = re.split(r'[:.]', ts)
-        
-        # 예: "1:23" (소수점 없는 경우) -> ["1", "23"] -> 01:23.00
-        if len(parts) == 2 and '.' not in ts and ':' in ts:
-            try:
-                m, s = int(parts[0]), int(parts[1])
-                return f"{m:02d}:{s:02d}.00"
-            except ValueError:
-                pass
-            
-        # 예: "23.50" (초.밀리초만 적은 경우) -> ["23", "50"]
-        if len(parts) == 2 and '.' in ts and ':' not in ts:
-            try:
-                s, ms = int(parts[0]), int(parts[1])
-                ms_str = f"{ms:02d}" if len(parts[1]) >= 2 else f"{ms}0"
-                return f"{s//60:02d}:{s%60:02d}.{ms_str[:2]}"
-            except ValueError:
-                pass
-            
-        # 표준 3단계 분할 ["MM", "SS", "CC"]
-        if len(parts) >= 2:
-            try:
-                m = int(parts[0]) if len(parts) == 3 else 0
-                s = int(parts[1]) if len(parts) == 3 else int(parts[0])
-                ms_raw = parts[2] if len(parts) == 3 else parts[1]
-                
-                # 초가 60초 이상이면 분 단위로 환산
-                if s >= 60:
-                    m += s // 60
-                    s = s % 60
-                    
-                if len(ms_raw) == 1:
-                    ms_str = ms_raw + "0"
-                elif len(ms_raw) >= 2:
-                    ms_str = ms_raw[:2]
-                else:
-                    ms_str = "00"
-                    
-                return f"{m:02d}:{s:02d}.{ms_str}"
-            except ValueError:
-                pass
+        # 2. MM:SS.CC 또는 MM:SS.CCC (숫자만 허용, 선행 0 보존)
+        m_full = re.match(r'^(\d+):(\d+)\.(\d+)$', ts)
+        if m_full:
+            m, s, frac = int(m_full.group(1)), int(m_full.group(2)), m_full.group(3)
+            cs = int(frac) * 10 if len(frac) == 1 else int(frac[:2])
+            return normalize_mm_ss_cs(m, s, cs)
+
+        # 3. MM:SS
+        m_min_sec = re.match(r'^(\d+):(\d+)$', ts)
+        if m_min_sec:
+            return normalize_mm_ss_cs(int(m_min_sec.group(1)), int(m_min_sec.group(2)), 0)
+
+        # 4. SS.CC 또는 SS.CCC (예: "23.050" -> "00:23.05")
+        m_sec_ms = re.match(r'^(\d+)\.(\d+)$', ts)
+        if m_sec_ms:
+            s, frac = int(m_sec_ms.group(1)), m_sec_ms.group(2)
+            cs = int(frac) * 10 if len(frac) == 1 else int(frac[:2])
+            return normalize_mm_ss_cs(0, s, cs)
 
         return "00:00.00"
 
@@ -669,9 +648,11 @@ class ProjectItemWidget(QWidget):
         self.worker.finished.connect(self.set_thumbnail)
         self.worker.error.connect(self.on_thumbnail_error)
 
-        # 스레드 정리
+        # 스레드 정리 (성공 및 오류 모두에서 스레드 종료하여 누수 방지)
         self.worker.finished.connect(self.thread.quit)
         self.worker.finished.connect(self.worker.deleteLater)
+        self.worker.error.connect(self.thread.quit)
+        self.worker.error.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.thread.deleteLater)
         
         self.thread.start()
@@ -785,30 +766,56 @@ class ProjectNameDialog(QDialog):
 
         self.ok_button.clicked.connect(self.accept_name)
         self.cancel_button.clicked.connect(self.reject)
+        self.name_input.returnPressed.connect(self.accept_name)
 
     def load_thumbnail(self, url):
         if not url or not url.startswith('http'):
             self.thumbnail_label.setText("썸네일을 찾을 수 없습니다.")
             return
-            
-        try:
-            # 여기서는 동기적으로 로드해도 괜찮습니다 (다이얼로그가 모달이기 때문)
-            # 응답 지연 시 UI 버벅임(프리징) 방지를 위해 timeout을 짧게 설정합니다.
-            with httpx.Client() as client:
-                response = client.get(url, timeout=2.0)
-                response.raise_for_status() # 오류 발생 시 예외 발생
-            
-            pixmap = QPixmap()
-            pixmap.loadFromData(response.content)
-            
-            # 너비에 맞춰 스케일링
-            scaled_pixmap = pixmap.scaledToWidth(self.width() - 30, Qt.TransformationMode.SmoothTransformation)
-            self.thumbnail_label.setPixmap(scaled_pixmap)
 
-        except (httpx.RequestError, httpx.HTTPStatusError) as e:
-            self.thumbnail_label.setText(f"썸네일 로드 실패:\n{e}")
-        except Exception as e:
-            self.thumbnail_label.setText(f"알 수 없는 오류:\n{e}")
+        # UI 프리징 방지를 위해 백그라운드 스레드에서 비동기 로드
+        self._thumb_thread = QThread()
+        self._thumb_worker = ThumbnailLoader(url)
+        self._thumb_worker.moveToThread(self._thumb_thread)
+
+        app = QApplication.instance()
+        if app is not None:
+            if not hasattr(app, 'active_thumb_threads'):
+                app.active_thumb_threads = set()
+            app.active_thumb_threads.add(self._thumb_thread)
+            self._thumb_thread.finished.connect(
+                lambda t=self._thumb_thread: app.active_thumb_threads.remove(t)
+                if t in app.active_thumb_threads else None
+            )
+
+        self._thumb_thread.started.connect(self._thumb_worker.run)
+        self._thumb_worker.finished.connect(self._on_thumbnail_loaded)
+        self._thumb_worker.error.connect(self._on_thumbnail_failed)
+
+        self._thumb_worker.finished.connect(self._thumb_thread.quit)
+        self._thumb_worker.finished.connect(self._thumb_worker.deleteLater)
+        self._thumb_worker.error.connect(self._thumb_thread.quit)
+        self._thumb_worker.error.connect(self._thumb_worker.deleteLater)
+        self._thumb_thread.finished.connect(self._thumb_thread.deleteLater)
+
+        self._thumb_thread.start()
+
+    def _on_thumbnail_loaded(self, image_data):
+        try:
+            pixmap = QPixmap()
+            if pixmap.loadFromData(image_data):
+                scaled_pixmap = pixmap.scaledToWidth(max(300, self.width() - 30), Qt.TransformationMode.SmoothTransformation)
+                self.thumbnail_label.setPixmap(scaled_pixmap)
+            else:
+                self.thumbnail_label.setText("썸네일 이미지를 표시할 수 없습니다.")
+        except RuntimeError:
+            pass
+
+    def _on_thumbnail_failed(self, error_message):
+        try:
+            self.thumbnail_label.setText(f"썸네일 로드 실패:\n{error_message}")
+        except RuntimeError:
+            pass
 
     def accept_name(self):
         self.new_name = self.name_input.text().strip()
@@ -871,7 +878,7 @@ class ExtractionProgressWidget(QWidget):
         """)
         
         # 부연 설명
-        self.desc_label = QLabel("AI가 음성 주파수를 분석하여 실시간으로 가사와 시간 동기화 정보를 생성하고 있습니다.\\n최초 실행 시 AI 모델 다운로드로 인해 시간이 더 소요될 수 있습니다.")
+        self.desc_label = QLabel("AI가 음성 주파수를 분석하여 실시간으로 가사와 시간 동기화 정보를 생성하고 있습니다.\n최초 실행 시 AI 모델 다운로드로 인해 시간이 더 소요될 수 있습니다.")
         self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.desc_label.setWordWrap(True)
         self.desc_label.setStyleSheet("font-size: 12px; color: #777; line-height: 1.6;")
