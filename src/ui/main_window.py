@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QH
                              QStyle, QListWidgetItem, QProgressBar, QFrame, QSplitter, QMenu, QInputDialog, QMessageBox, QFileDialog, QAbstractItemView)
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PyQt6.QtCore import QUrl, Qt, QSize, QTimer, QSettings
-from PyQt6.QtGui import QPixmap, QKeySequence, QShortcut
+from PyQt6.QtGui import QPixmap, QKeySequence, QShortcut, QActionGroup
 
 from src.ui.widgets import ClickableSlider, PreviewSaveDialog, LyricRowWidget, ProjectItemWidget, ProjectNameDialog, ToggleSwitch, ExtractionProgressWidget
 from src.logic.threads import ExtractionThread
@@ -54,6 +54,10 @@ class LrcEditor(QMainWindow):
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.cache_manager = CacheManager(project_root)
         
+        # 추출 모델 및 언어 설정 상태 (UI 초기화 전 기본값 준비)
+        self.selected_model = "large-v3"
+        self.selected_language = "ko"
+
         # UI 초기화
         self._setup_ui()
         
@@ -117,24 +121,101 @@ class LrcEditor(QMainWindow):
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-        main_layout = QHBoxLayout(central_widget)
+        main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
+
+        # ========================================
+        # 최상단 전체 너비 공통 헤더바 (안 B: ☰ 좌측 최상단 고정)
+        # ========================================
+        self.top_bar_frame = QFrame()
+        self.top_bar_frame.setStyleSheet(
+            "QFrame { background-color: #18181b; border-bottom: 1px solid #2a2a2d; }"
+        )
+        top_layout = QHBoxLayout(self.top_bar_frame)
+        top_layout.setContentsMargins(12, 8, 16, 8)
+        top_layout.setSpacing(10)
+
+        self.toggle_projects_btn = QPushButton("☰")
+        self.toggle_projects_btn.setToolTip("프로젝트 목록 열기/닫기")
+        self.toggle_projects_btn.setFixedSize(36, 36)
+        self.toggle_projects_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_projects_btn.setStyleSheet(
+            "QPushButton { background-color: transparent; color: #d4d4d8; border-radius: 6px; font-weight: bold; border: none; font-size: 16px; } "
+            "QPushButton:hover { background-color: #2a2a2e; color: white; } "
+            "QPushButton:pressed { background-color: #222226; }"
+        )
+
+        self.brand_label = QLabel("QuickLRC Pro")
+        self.brand_label.setStyleSheet(
+            "color: #f4f4f5; font-weight: bold; font-size: 14px; padding-right: 10px; border: none;"
+        )
+
+        self.url_input = QLineEdit()
+        self.url_input.setPlaceholderText("유튜브 URL 입력 후 Enter...")
+        self.url_input.setClearButtonEnabled(True)
+        self.url_input.setFixedHeight(36)
+        self.url_input.setStyleSheet(
+            "QLineEdit { background-color: #242428; border: 1px solid #35353a; color: white; padding: 0 12px; border-radius: 6px; font-size: 13px; } "
+            "QLineEdit:focus { border-color: #007acc; }"
+        )
+
+        # AI 모델 & 언어 설정 팝업 메뉴 버튼
+        self.extract_options_btn = QPushButton("⚙ 한국어 · v3")
+        self.extract_options_btn.setFixedHeight(36)
+        self.extract_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extract_options_btn.setStyleSheet(
+            "QPushButton { background-color: #26262a; color: #bbb; border-radius: 6px; padding: 0 12px; border: 1px solid #35353a; font-size: 12px; } "
+            "QPushButton:hover { background-color: #34343a; color: white; } "
+            "QPushButton:disabled { color: #555; }"
+        )
+        self._setup_extract_options_menu()
+
+        self.extract_btn = QPushButton("추출")
+        self.extract_btn.setFixedHeight(36)
+        self.extract_btn.setMinimumWidth(84)
+        self.extract_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extract_btn.setStyleSheet(
+            "QPushButton { background-color: #007acc; color: white; border-radius: 6px; font-weight: bold; padding: 0 16px; border: none; font-size: 13px; } "
+            "QPushButton:hover { background-color: #0090f0; } "
+            "QPushButton:pressed { background-color: #005a9e; }"
+        )
+
+        top_layout.addWidget(self.toggle_projects_btn)
+        top_layout.addWidget(self.brand_label)
+        top_layout.addWidget(self.url_input, stretch=1)
+        top_layout.addWidget(self.extract_options_btn)
+        top_layout.addWidget(self.extract_btn)
+
+        # 최상단 바 바로 아래 전체 너비 슬림 프로그레스 바
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setFixedHeight(3)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setStyleSheet(
+            "QProgressBar { border: none; background-color: #18181b; } QProgressBar::chunk { background-color: #007acc; }"
+        )
+        self.progress_bar.hide()
+
+        main_layout.addWidget(self.top_bar_frame)
+        main_layout.addWidget(self.progress_bar)
 
         # 스플리터로 사이드바와 메인 영역 분리
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter = self.splitter
 
-        # 사이드바 (프로젝트 목록)
+        # 사이드바 (프로젝트 목록 - 최소 300px, 기본 340px 확보)
         self.project_list_container = QFrame()
-        self.project_list_container.setStyleSheet("background-color: #1a1a1a; border-right: 1px solid #2a2a2a;")
+        self.project_list_container.setMinimumWidth(300)
+        self.project_list_container.setMaximumWidth(480)
+        self.project_list_container.setStyleSheet("background-color: #18181a; border-right: 1px solid #2a2a2d;")
         project_area_layout = QVBoxLayout(self.project_list_container)
         project_area_layout.setContentsMargins(0, 0, 0, 0)
         project_area_layout.setSpacing(0)
         
         self.project_search_input = QLineEdit()
-        self.project_search_input.setPlaceholderText("🔍 프로젝트 검색...")
-        self.project_search_input.setStyleSheet("background-color: #2d2d2d; border: none; color: white; padding: 12px; font-size: 14px;")
+        self.project_search_input.setPlaceholderText("프로젝트 검색...")
+        self.project_search_input.setClearButtonEnabled(True)
+        self.project_search_input.setStyleSheet("background-color: #232326; border: none; border-bottom: 1px solid #2a2a2d; color: white; padding: 11px 12px; font-size: 13px;")
         
         self.project_list_widget = QListWidget()
         self.project_list_widget.setStyleSheet("""
@@ -178,131 +259,106 @@ class LrcEditor(QMainWindow):
         main_content_widget = QFrame()
         main_content_widget.setStyleSheet("background-color: #121212; border: none;")
         layout = QVBoxLayout(main_content_widget)
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setContentsMargins(20, 14, 20, 18)
         layout.setSpacing(10)
 
-
-        # 상단 영역 (입력창 + 프로그레스바)
-        header_layout = QVBoxLayout()
-        header_layout.setSpacing(0)
-
-        # 상단바
-        top_container = QFrame()
-        top_container.setStyleSheet("background-color: #1e1e1e; border-radius: 12px;")
-        top_layout = QHBoxLayout(top_container)
-        
-        self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("유튜브 URL 입력 후 Enter...")
-        self.url_input.setClearButtonEnabled(True)
-        self.url_input.setStyleSheet("background-color: #2d2d2d; border: 1px solid #3d3d3d; color: white; padding: 10px; border-radius: 6px;")
-
-        # AI 모델 크기 & 언어 선택 콤보박스
-        combo_style = """
-            QComboBox { background-color: #2d2d2d; color: #e0e0e0; border: 1px solid #3d3d3d; border-radius: 6px; padding: 0 8px; font-size: 12px; height: 40px; }
-            QComboBox:hover { border-color: #007acc; }
-            QComboBox::drop-down { border: none; width: 16px; }
-            QComboBox QAbstractItemView { background-color: #252526; color: white; selection-background-color: #007acc; border: 1px solid #3d3d3d; }
-        """
-        self.model_combo = QComboBox()
-        self.model_combo.setToolTip("AI 모델 선택 (large-v3: 최고 품질 / medium: 균형 / small: 빠른 추출)")
-        self.model_combo.addItem("고품질 (large-v3)", "large-v3")
-        self.model_combo.addItem("균형 (medium)", "medium")
-        self.model_combo.addItem("빠름 (small)", "small")
-        self.model_combo.setFixedWidth(125)
-        self.model_combo.setStyleSheet(combo_style)
-
-        self.lang_combo = QComboBox()
-        self.lang_combo.setToolTip("가사 전사 언어 선택")
-        self.lang_combo.addItem("한국어", "ko")
-        self.lang_combo.addItem("자동감지", "auto")
-        self.lang_combo.addItem("영어", "en")
-        self.lang_combo.addItem("일본어", "ja")
-        self.lang_combo.setFixedWidth(82)
-        self.lang_combo.setStyleSheet(combo_style)
-        
-        self.toggle_projects_btn = QPushButton("☰") # 최근 프로젝트 여닫기용 햄버거 메뉴 아이콘
-        self.toggle_projects_btn.setToolTip("프로젝트 목록 열기/닫기")
-        self.toggle_projects_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
-
-        self.extract_btn = QPushButton("🚀 가사 추출")
-        self.extract_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
-        
-        self.save_project_btn = QPushButton("💾 저장")
-        self.save_project_btn.setToolTip("현재 프로젝트 저장 (Ctrl+S)")
-        self.save_project_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 12px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
-        self.save_project_btn.hide()
-
-        self.preview_save_btn = QPushButton("📄 내보내기")
-        self.preview_save_btn.setToolTip("가사 미리보기 · LRC/순수가사 복사 · 파일 저장")
-        self.preview_save_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: white; border-radius: 6px; padding: 0 12px; border: none; height: 42px; } QPushButton:hover { background-color: #4e4e52; } QPushButton:pressed { background-color: #2e2e32; }")
-        self.preview_save_btn.hide()
-        
-        top_layout.addWidget(self.toggle_projects_btn)
-        top_layout.addWidget(self.url_input, stretch=1)
-        top_layout.addWidget(self.model_combo)
-        top_layout.addWidget(self.lang_combo)
-        top_layout.addWidget(self.extract_btn)
-        top_layout.addWidget(self.save_project_btn)
-        top_layout.addWidget(self.preview_save_btn)
-        
-        # 웹사이트 스타일의 얇은 프로그레스 바
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setFixedHeight(3)
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setStyleSheet("QProgressBar { border: none; background-color: transparent; } QProgressBar::chunk { background-color: #007acc; }")
-        self.progress_bar.hide()
-
-        header_layout.addWidget(top_container)
-        header_layout.addWidget(self.progress_bar)
-        layout.addLayout(header_layout)
-
-        # 상태 표시
+        # 은은한 상태 표시줄
         self.status_label = QLabel("준비 완료")
-        self.status_label.setStyleSheet("color: #3498db; margin-bottom: 5px;")
-        self.status_label.setWordWrap(True) # [창 크기 파괴 버그 방지] 긴 에러에 의한 QLabel 강제 리사이징 락 방지
+        self.status_label.setStyleSheet("color: #7ea8cc; font-size: 12px; padding-left: 4px;")
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        # 가사 리스트 헤더 (자동 스크롤 버튼 포함)
-        lyric_header_layout = QHBoxLayout()
-        lyric_header_layout.setContentsMargins(5, 5, 5, 0)
-        
-        self.lyric_title_label = QLabel("📝 추출된 가사")
-        self.lyric_title_label.setStyleSheet("color: white; font-weight: bold; font-size: 14px;")
-        
+        # ========================================
+        # 가사 헤더 — 안 B (2단 분리: 1행 문서 타이틀 바 / 2행 편집 툴바)
+        # ========================================
+        mini_btn_style = """
+            QPushButton { background-color: #2a2a2e; color: #ccc; border-radius: 5px; padding: 5px 10px; font-size: 12px; border: 1px solid #35353a; }
+            QPushButton:hover { background-color: #38383d; color: white; }
+            QPushButton:pressed { background-color: #222226; }
+            QPushButton:disabled { background-color: #1f1f22; color: #555; border-color: #2a2a2d; }
+        """
+
+        # 1행: 문서 타이틀 바 (곡 제목 + 저장 상태 뱃지 + Undo/Redo + 내보내기)
+        title_row_layout = QHBoxLayout()
+        title_row_layout.setContentsMargins(4, 2, 4, 2)
+        title_row_layout.setSpacing(8)
+
+        self.lyric_title_label = QLabel("추출된 가사")
+        self.lyric_title_label.setStyleSheet("color: #f0f0f0; font-weight: bold; font-size: 16px;")
+
+        self.save_badge_label = QLabel("")
+        self.save_badge_label.setStyleSheet("color: #777; font-size: 11px; padding-left: 4px;")
+
+        self.undo_btn = QPushButton("↩")
+        self.undo_btn.setToolTip("실행 취소 (Ctrl+Z)")
+        self.undo_btn.setFixedSize(32, 30)
+        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_btn.setStyleSheet(mini_btn_style)
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.clicked.connect(self.undo_lyrics)
+
+        self.redo_btn = QPushButton("↪")
+        self.redo_btn.setToolTip("다시 실행 (Ctrl+Y)")
+        self.redo_btn.setFixedSize(32, 30)
+        self.redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.redo_btn.setStyleSheet(mini_btn_style)
+        self.redo_btn.setEnabled(False)
+        self.redo_btn.clicked.connect(self.redo_lyrics)
+
+        self.preview_save_btn = QPushButton("내보내기")
+        self.preview_save_btn.setToolTip("미리보기 · LRC/순수가사 복사 · 파일 저장 (자동저장 중 / 수동 저장: Ctrl+S)")
+        self.preview_save_btn.setFixedHeight(30)
+        self.preview_save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preview_save_btn.setStyleSheet(mini_btn_style)
+
+        title_row_layout.addWidget(self.lyric_title_label)
+        title_row_layout.addWidget(self.save_badge_label)
+        title_row_layout.addStretch()
+        title_row_layout.addWidget(self.undo_btn)
+        title_row_layout.addWidget(self.redo_btn)
+        title_row_layout.addWidget(self.preview_save_btn)
+
+        # 2행: 편집 툴바 (검색 + 띄어쓰기 교정 + 자동 스크롤)
+        toolbar_frame = QFrame()
+        toolbar_frame.setStyleSheet("QFrame { background-color: #1a1a1d; border-radius: 8px; }")
+        toolbar_layout = QHBoxLayout(toolbar_frame)
+        toolbar_layout.setContentsMargins(8, 5, 8, 5)
+        toolbar_layout.setSpacing(10)
+
         # 검색 컨테이너
         self.search_container = QWidget()
-        self.search_container.setStyleSheet("background-color: #2d2d2d; border: 1px solid #3d3d3d; border-radius: 4px;")
-        self.search_container.setFixedWidth(240)
+        self.search_container.setStyleSheet("background-color: #26262a; border: 1px solid #35353a; border-radius: 5px;")
+        self.search_container.setFixedWidth(250)
         search_layout = QHBoxLayout(self.search_container)
-        search_layout.setContentsMargins(5, 2, 5, 2)
-        search_layout.setSpacing(5)
+        search_layout.setContentsMargins(6, 2, 4, 2)
+        search_layout.setSpacing(4)
 
         self.lyric_search_input = QLineEdit()
-        self.lyric_search_input.setPlaceholderText("🔍 가사 검색...")
+        self.lyric_search_input.setPlaceholderText("가사 검색 (Ctrl+F)...")
         self.lyric_search_input.setStyleSheet("background-color: transparent; border: none; color: white; font-size: 12px;")
         self.lyric_search_input.returnPressed.connect(self._search_lyrics)
         self.lyric_search_input.setClearButtonEnabled(True)
         self.lyric_search_input.textChanged.connect(self._on_search_text_changed)
         
-        self.search_btn = QPushButton("🔍")
-        self.search_btn.setFixedSize(24, 24)
+        self.search_btn = QPushButton("검색")
+        self.search_btn.setFixedHeight(22)
         self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.search_btn.setStyleSheet("QPushButton { background-color: transparent; border: none; font-size: 13px; } QPushButton:hover { background-color: #3e3e42; border-radius: 4px; }")
+        self.search_btn.setStyleSheet("QPushButton { background-color: transparent; color: #aaa; border: none; font-size: 11px; padding: 0 4px; } QPushButton:hover { color: white; background-color: #38383d; border-radius: 3px; }")
         self.search_btn.clicked.connect(self._search_lyrics)
         
         self.search_count_label = QLabel("0/0")
-        self.search_count_label.setStyleSheet("color: #888; font-size: 11px;")
+        self.search_count_label.setStyleSheet("color: #777; font-size: 11px;")
         
         self.search_up_btn = QPushButton("▲")
         self.search_up_btn.setFixedSize(20, 20)
         self.search_up_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.search_up_btn.setStyleSheet("QPushButton { background: transparent; color: #aaa; border: none; font-size: 10px; } QPushButton:hover { color: white; }")
+        self.search_up_btn.setStyleSheet("QPushButton { background: transparent; color: #999; border: none; font-size: 9px; } QPushButton:hover { color: white; }")
         self.search_up_btn.clicked.connect(self._search_prev)
         
         self.search_down_btn = QPushButton("▼")
         self.search_down_btn.setFixedSize(20, 20)
         self.search_down_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.search_down_btn.setStyleSheet("QPushButton { background: transparent; color: #aaa; border: none; font-size: 10px; } QPushButton:hover { color: white; }")
+        self.search_down_btn.setStyleSheet("QPushButton { background: transparent; color: #999; border: none; font-size: 9px; } QPushButton:hover { color: white; }")
         self.search_down_btn.clicked.connect(self._search_next)
         
         search_layout.addWidget(self.lyric_search_input)
@@ -311,23 +367,15 @@ class LrcEditor(QMainWindow):
         search_layout.addWidget(self.search_up_btn)
         search_layout.addWidget(self.search_down_btn)
 
-        self.auto_scroll_btn = QPushButton("🎯 자동 스크롤 켬")
-        self.auto_scroll_btn.setCheckable(True)
-        self.auto_scroll_btn.setChecked(True)
-        self.auto_scroll_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.auto_scroll_btn.setStyleSheet("""
-            QPushButton { background-color: #3e3e42; color: #aaa; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: normal; border: none; }
-        """)
-        self.auto_scroll_btn.clicked.connect(self._toggle_auto_scroll)
-
         # 띄어쓰기 교정 토글
         self.spacing_toggle_container = QWidget()
+        self.spacing_toggle_container.setStyleSheet("background: transparent;")
         spacing_layout = QHBoxLayout(self.spacing_toggle_container)
-        spacing_layout.setContentsMargins(5, 0, 5, 0)
-        spacing_layout.setSpacing(8)
+        spacing_layout.setContentsMargins(4, 0, 4, 0)
+        spacing_layout.setSpacing(6)
         
-        spacing_label = QLabel("✨ 띄어쓰기 교정")
-        spacing_label.setStyleSheet("color: #ccc; font-size: 12px; font-weight: bold;")
+        spacing_label = QLabel("띄어쓰기 교정")
+        spacing_label.setStyleSheet("color: #aaa; font-size: 12px;")
         
         self.spacing_switch = ToggleSwitch()
         self.spacing_switch.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -336,57 +384,25 @@ class LrcEditor(QMainWindow):
         spacing_layout.addWidget(spacing_label)
         spacing_layout.addWidget(self.spacing_switch)
 
-        # Undo / Redo 및 전체 싱크 일괄 조절 컨트롤
-        mini_btn_style = """
-            QPushButton { background-color: #3e3e42; color: #ddd; border-radius: 4px; padding: 4px 7px; font-size: 11px; font-weight: bold; border: none; }
-            QPushButton:hover { background-color: #4e4e52; color: white; }
-            QPushButton:pressed { background-color: #2e2e32; }
-            QPushButton:disabled { background-color: #252526; color: #555; }
-        """
-        self.undo_btn = QPushButton("↩️")
-        self.undo_btn.setToolTip("실행 취소 (Ctrl+Z)")
-        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.undo_btn.setStyleSheet(mini_btn_style)
-        self.undo_btn.setEnabled(False)
-        self.undo_btn.clicked.connect(self.undo_lyrics)
+        self.auto_scroll_btn = QPushButton("자동 스크롤 켬")
+        self.auto_scroll_btn.setCheckable(True)
+        self.auto_scroll_btn.setChecked(True)
+        self.auto_scroll_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_scroll_btn.setStyleSheet("QPushButton { background-color: #2a2a2e; color: #aaa; border-radius: 5px; padding: 4px 10px; font-size: 12px; border: 1px solid #35353a; } QPushButton:hover { color: white; }")
+        self.auto_scroll_btn.clicked.connect(self._toggle_auto_scroll)
 
-        self.redo_btn = QPushButton("↪️")
-        self.redo_btn.setToolTip("다시 실행 (Ctrl+Y)")
-        self.redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.redo_btn.setStyleSheet(mini_btn_style)
-        self.redo_btn.setEnabled(False)
-        self.redo_btn.clicked.connect(self.redo_lyrics)
-
-        self.sync_minus_btn = QPushButton("-0.5s")
-        self.sync_minus_btn.setToolTip("전체 가사 타임스탬프 0.5초 당기기")
-        self.sync_minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sync_minus_btn.setStyleSheet(mini_btn_style)
-        self.sync_minus_btn.clicked.connect(lambda: self.shift_all_timestamps(-500))
-
-        self.sync_plus_btn = QPushButton("+0.5s")
-        self.sync_plus_btn.setToolTip("전체 가사 타임스탬프 0.5초 미루기")
-        self.sync_plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sync_plus_btn.setStyleSheet(mini_btn_style)
-        self.sync_plus_btn.clicked.connect(lambda: self.shift_all_timestamps(500))
-        
-        lyric_header_layout.addWidget(self.lyric_title_label)
-        lyric_header_layout.addSpacing(8)
-        lyric_header_layout.addWidget(self.search_container)
-        lyric_header_layout.addStretch()
-        lyric_header_layout.addWidget(self.undo_btn)
-        lyric_header_layout.addWidget(self.redo_btn)
-        lyric_header_layout.addSpacing(4)
-        lyric_header_layout.addWidget(self.sync_minus_btn)
-        lyric_header_layout.addWidget(self.sync_plus_btn)
-        lyric_header_layout.addWidget(self.spacing_toggle_container)
-        lyric_header_layout.addWidget(self.auto_scroll_btn)
+        toolbar_layout.addWidget(self.search_container)
+        toolbar_layout.addStretch()
+        toolbar_layout.addWidget(self.spacing_toggle_container)
+        toolbar_layout.addWidget(self.auto_scroll_btn)
         
         # 가사 영역 컨테이너
         self.lyric_container = QWidget()
         lyric_container_layout = QVBoxLayout(self.lyric_container)
         lyric_container_layout.setContentsMargins(0, 0, 0, 0)
-        lyric_container_layout.setSpacing(5)
-        lyric_container_layout.addLayout(lyric_header_layout)
+        lyric_container_layout.setSpacing(6)
+        lyric_container_layout.addLayout(title_row_layout)
+        lyric_container_layout.addWidget(toolbar_frame)
 
         # 가사 리스트 영역
         self.lyric_list = QListWidget()
@@ -416,9 +432,9 @@ class LrcEditor(QMainWindow):
         guide_title.setStyleSheet("font-size: 22px; font-weight: bold; color: white;")
         
         guide_desc = QLabel(
-            "유튜브 동영상 링크를 상단에 입력하고 <b>🚀 가사 추출</b> 버튼을 눌러주세요.<br>"
-            "또는 <b>🎵 로컬 파일 선택</b> 버튼으로 PC의 음원 파일을 직접 가사로 추출할 수 있습니다.<br><br>"
-            "왼쪽 최근 프로젝트 서랍(☰)에서 작업 내역을 바로 불러오는 것도 가능합니다."
+            "유튜브 동영상 링크를 상단에 입력하고 <b>추출</b> 버튼을 눌러주세요.<br>"
+            "또는 <b>로컬 파일 선택</b> 버튼으로 PC의 음원 파일을 직접 가사로 추출할 수 있습니다.<br><br>"
+            "왼쪽 프로젝트 목록(☰)에서 이전 작업을 바로 불러올 수 있습니다."
         )
         guide_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
         guide_desc.setWordWrap(True)
@@ -567,21 +583,89 @@ class LrcEditor(QMainWindow):
         
         layout.addWidget(player_container)
         
-        # 스플리터에 위젯들 추가
+        # 스플리터에 위젯들 추가 (사이드바 기본 340px 확보)
         splitter.addWidget(self.project_list_container)
         splitter.addWidget(main_content_widget)
-        splitter.setSizes([350, 850]) # 초기 너비 설정 (전체 1200)
+        splitter.setSizes([340, 960])
 
-        main_layout.addWidget(splitter)
-        
-        # self.project_list_container.show() # 스플리터에 추가하면 자동 표시됨
+        main_layout.addWidget(splitter, stretch=1)
+
+    def _setup_extract_options_menu(self):
+        """상단바 ⚙ 옵션 버튼의 AI 모델/언어 선택 팝업 메뉴 구성"""
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu { background-color: #232326; color: #e0e0e0; border: 1px solid #3a3a40; padding: 4px; }
+            QMenu::item { padding: 6px 20px 6px 26px; border-radius: 4px; }
+            QMenu::item:selected { background-color: #007acc; color: white; }
+            QMenu::separator { height: 1px; background: #35353a; margin: 4px 8px; }
+        """)
+
+        model_header = menu.addAction("AI 모델")
+        model_header.setEnabled(False)
+        self._model_action_group = QActionGroup(self)
+        self._model_action_group.setExclusive(True)
+        self._model_actions = {}
+        for code, label in (
+            ("large-v3", "고품질 (large-v3 · 최고 정확도/고사양)"),
+            ("medium", "균형 (medium · 일반 PC 추천)"),
+            ("small", "빠름 (small · 저사양/빠른 추출)"),
+        ):
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(code == "large-v3")
+            act.triggered.connect(lambda checked, c=code: self._set_selected_model(c))
+            self._model_action_group.addAction(act)
+            self._model_actions[code] = act
+
+        menu.addSeparator()
+
+        lang_header = menu.addAction("전사 언어")
+        lang_header.setEnabled(False)
+        self._lang_action_group = QActionGroup(self)
+        self._lang_action_group.setExclusive(True)
+        self._lang_actions = {}
+        for code, label in (("ko", "한국어"), ("auto", "자동 감지"), ("en", "영어"), ("ja", "일본어")):
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(code == "ko")
+            act.triggered.connect(lambda checked, c=code: self._set_selected_language(c))
+            self._lang_action_group.addAction(act)
+            self._lang_actions[code] = act
+
+        self.extract_options_menu = menu
+        self.extract_options_btn.setMenu(menu)
+        self._update_extract_options_label()
+
+    def _set_selected_model(self, model_code):
+        if model_code in self._model_actions:
+            self.selected_model = model_code
+            self._model_actions[model_code].setChecked(True)
+            self._update_extract_options_label()
+
+    def _set_selected_language(self, lang_code):
+        if lang_code in self._lang_actions:
+            self.selected_language = lang_code
+            self._lang_actions[lang_code].setChecked(True)
+            self._update_extract_options_label()
+
+    def _update_extract_options_label(self):
+        model_short = {"large-v3": "v3", "medium": "med", "small": "sml"}.get(self.selected_model, self.selected_model)
+        lang_label = {"ko": "한국어", "auto": "자동", "en": "영어", "ja": "일본어"}.get(self.selected_language, self.selected_language)
+        self.extract_options_btn.setText(f"⚙ {lang_label} · {model_short}")
+        self.extract_options_btn.setToolTip(f"추출 옵션 (모델: {self.selected_model} / 언어: {lang_label})")
+
+    @staticmethod
+    def _slider_to_audio_volume(slider_val):
+        """슬라이더(0~100)를 청감 곡선으로 변환 (중앙 50 = 편안한 0.15, 최대 100 = 0.60)"""
+        norm = max(0.0, min(1.0, slider_val / 100.0))
+        return (norm ** 2) * 0.60
     
     def _setup_audio(self):
         """오디오 재생기 설정"""
         self.player = QMediaPlayer()
         self.audio_output = QAudioOutput()
         self.player.setAudioOutput(self.audio_output)
-        self.audio_output.setVolume(0.5)
+        self.audio_output.setVolume(self._slider_to_audio_volume(50))
 
     def _connect_signals(self):
         """모든 신호 연결"""
@@ -598,16 +682,15 @@ class LrcEditor(QMainWindow):
         
         # 버튼 신호
         self.extract_btn.clicked.connect(self._on_extract_btn_clicked)
-        self.save_project_btn.clicked.connect(self.save_project)
         self.preview_save_btn.clicked.connect(self.show_preview)
         self.seek_back_btn.clicked.connect(lambda: self.seek_relative(-5000))
         self.play_btn.clicked.connect(self.toggle_play)
         self.seek_fwd_btn.clicked.connect(lambda: self.seek_relative(5000))
         self.toggle_projects_btn.clicked.connect(self.toggle_project_list_visibility)
         
-        # 배속 및 음량 신호
+        # 배속 및 음량 신호 (청감 곡선 적용)
         self.speed_combo.currentTextChanged.connect(lambda t: self.player.setPlaybackRate(float(t.replace("x",""))))
-        self.volume_slider.valueChanged.connect(lambda v: self.audio_output.setVolume(v / 100.0))
+        self.volume_slider.valueChanged.connect(lambda v: self.audio_output.setVolume(self._slider_to_audio_volume(v)))
 
         # 프로젝트 목록 신호
         self.project_list_widget.itemClicked.connect(self._on_project_selected)
@@ -659,12 +742,16 @@ class LrcEditor(QMainWindow):
         splitter_sizes = self.settings.value("splitter_sizes")
         if splitter_sizes and isinstance(splitter_sizes, list) and len(splitter_sizes) == 2:
             try:
-                self.splitter.setSizes([int(splitter_sizes[0]), int(splitter_sizes[1])])
+                left_w = max(300, min(480, int(splitter_sizes[0])))
+                right_w = max(560, int(splitter_sizes[1]))
+                self.splitter.setSizes([left_w, right_w])
             except (ValueError, TypeError):
                 pass
 
-        vol = self.settings.value("volume", 50, type=int)
-        self.volume_slider.setValue(max(0, min(100, vol)))
+        vol = self.settings.value("volume_v2", 50, type=int)
+        vol = max(0, min(100, vol))
+        self.volume_slider.setValue(vol)
+        self.audio_output.setVolume(self._slider_to_audio_volume(vol))
 
         speed = self.settings.value("speed", "1.00x", type=str)
         if self.speed_combo.findText(speed) != -1:
@@ -676,30 +763,26 @@ class LrcEditor(QMainWindow):
             self.spacing_switch._position = 1
 
         saved_model = self.settings.value("whisper_model", "large-v3", type=str)
-        m_idx = self.model_combo.findData(saved_model)
-        if m_idx != -1:
-            self.model_combo.setCurrentIndex(m_idx)
+        self._set_selected_model(saved_model)
 
         saved_lang = self.settings.value("whisper_lang", "ko", type=str)
-        l_idx = self.lang_combo.findData(saved_lang)
-        if l_idx != -1:
-            self.lang_combo.setCurrentIndex(l_idx)
+        self._set_selected_language(saved_lang)
 
     def _save_user_settings(self):
         """현재 사용자 환경 설정 저장"""
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter_sizes", self.splitter.sizes())
-        self.settings.setValue("volume", self.volume_slider.value())
+        self.settings.setValue("volume_v2", self.volume_slider.value())
         self.settings.setValue("speed", self.speed_combo.currentText())
         self.settings.setValue("spacing_check", self.spacing_switch.isChecked())
         self.settings.setValue("whisper_model", self._get_selected_model())
         self.settings.setValue("whisper_lang", self._get_selected_language())
 
     def _get_selected_model(self):
-        return self.model_combo.currentData() or "large-v3"
+        return self.selected_model or "large-v3"
 
     def _get_selected_language(self):
-        return self.lang_combo.currentData() or "ko"
+        return self.selected_language or "ko"
 
     def _focus_lyric_search(self):
         """Ctrl+F: 가사 검색창으로 즉시 포커스"""
@@ -744,11 +827,11 @@ class LrcEditor(QMainWindow):
 
     def _update_auto_scroll_ui(self):
         if self.auto_scroll_btn.isChecked():
-            self.auto_scroll_btn.setText("🎯 자동 스크롤 켬")
-            self.auto_scroll_btn.setStyleSheet("QPushButton { background-color: #3e3e42; color: #aaa; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: normal; border: none; }")
+            self.auto_scroll_btn.setText("자동 스크롤 켬")
+            self.auto_scroll_btn.setStyleSheet("QPushButton { background-color: #2a2a2e; color: #aaa; border-radius: 5px; padding: 4px 10px; font-size: 12px; border: 1px solid #35353a; } QPushButton:hover { color: white; }")
         else:
-            self.auto_scroll_btn.setText("🎯 자동 스크롤 끔 (복귀)")
-            self.auto_scroll_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: bold; border: none; } QPushButton:hover { background-color: #0098ff; }")
+            self.auto_scroll_btn.setText("자동 스크롤 복귀")
+            self.auto_scroll_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 5px; padding: 4px 10px; font-size: 12px; font-weight: bold; border: none; } QPushButton:hover { background-color: #0090f0; }")
 
     # ========================================
     # 가사 리스트 관리
@@ -856,35 +939,7 @@ class LrcEditor(QMainWindow):
         next_lines = self._redo_stack.pop()
         self._apply_lyrics_snapshot(next_lines)
         self._update_undo_redo_ui()
-        self.status_label.setText("↪️ 다시 실행했습니다.")
-
-    def shift_all_timestamps(self, delta_ms):
-        """전체 가사 타임스탬프를 일괄적으로 delta_ms만큼 이동"""
-        if self.is_extracting or self.lyric_list.count() == 0:
-            return
-        self._sync_focused_lyric_row(allow_sort=False)
-        self._push_undo_state()
-
-        shifted_lines = []
-        changed_count = 0
-        for i in range(self.lyric_list.count()):
-            text = self.lyric_list.item(i).text()
-            m = re.match(r'^\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)$', text)
-            if m:
-                minutes, seconds, ms_str, rest = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
-                ms = int(ms_str) * 10 if len(ms_str) == 2 else int(ms_str)
-                total_ms = (minutes * 60 + seconds) * 1000 + ms
-                new_ms = max(0, total_ms + delta_ms)
-                shifted_lines.append(f"[{self.format_time(new_ms)}]{rest}")
-                changed_count += 1
-            else:
-                shifted_lines.append(text)
-
-        if changed_count > 0:
-            self._apply_lyrics_snapshot(shifted_lines)
-            sign = "+" if delta_ms >= 0 else ""
-            sec_str = f"{sign}{delta_ms / 1000:.1f}초"
-            self.status_label.setText(f"⏱️ 전체 가사 {changed_count}줄의 싱크를 {sec_str} 이동했습니다. (Ctrl+Z로 되돌리기)")
+        self.status_label.setText("↪ 다시 실행했습니다.")
 
     def focus_adjacent_lyric_row(self, current_item, delta, col="lyric"):
         """키보드 ↑/↓/Enter로 위/아래 가사 줄 입력창으로 포커스 이동"""
@@ -1064,10 +1119,8 @@ class LrcEditor(QMainWindow):
 
     def _set_extraction_ui_locked(self, locked):
         """추출 중 UI 잠금/해제 공통 제어"""
-        self.save_project_btn.setEnabled(not locked)
         self.preview_save_btn.setEnabled(not locked)
-        self.model_combo.setEnabled(not locked)
-        self.lang_combo.setEnabled(not locked)
+        self.extract_options_btn.setEnabled(not locked)
         self.toggle_projects_btn.setEnabled(not locked)
         self.url_input.setEnabled(not locked)
         self.lyric_list.setEnabled(not locked)
@@ -1082,8 +1135,8 @@ class LrcEditor(QMainWindow):
             else: self.lyric_list.show()
 
         self.is_extracting = True
-        self.extract_btn.setText("❌ 추출 취소")
-        self.extract_btn.setStyleSheet("QPushButton { background-color: #e74c3c; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #ff6b6b; } QPushButton:pressed { background-color: #c0392b; }")
+        self.extract_btn.setText("취소")
+        self.extract_btn.setStyleSheet("QPushButton { background-color: #c0392b; color: white; border-radius: 6px; font-weight: bold; padding: 0 16px; border: none; font-size: 13px; } QPushButton:hover { background-color: #e74c3c; } QPushButton:pressed { background-color: #a93226; }")
         self.extract_btn.setEnabled(True)
         self._set_extraction_ui_locked(True)
 
@@ -1190,8 +1243,8 @@ class LrcEditor(QMainWindow):
             else: self.lyric_list.show()
             
         self.is_extracting = True
-        self.extract_btn.setText("❌ 추출 취소")
-        self.extract_btn.setStyleSheet("QPushButton { background-color: #e74c3c; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #ff6b6b; } QPushButton:pressed { background-color: #c0392b; }")
+        self.extract_btn.setText("취소")
+        self.extract_btn.setStyleSheet("QPushButton { background-color: #c0392b; color: white; border-radius: 6px; font-weight: bold; padding: 0 16px; border: none; font-size: 13px; } QPushButton:hover { background-color: #e74c3c; } QPushButton:pressed { background-color: #a93226; }")
         self.extract_btn.setEnabled(True)
         self._set_extraction_ui_locked(True)
         
@@ -1356,13 +1409,13 @@ class LrcEditor(QMainWindow):
         clean_text = text.strip()
         clean_current = current_url.strip()
         
-        # 입력된 URL이 현재 선택된 곡의 URL과 같으면 '재추출', 다르면 '새로 추출'
+        # 입력된 URL이 현재 선택된 곡의 URL과 같으면 '재추출', 다르면 '추출'
         if clean_current and clean_text == clean_current:
-            self.extract_btn.setText("🔄 가사 재추출")
-            self.extract_btn.setStyleSheet("QPushButton { background-color: #673ab7; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #7e57c2; } QPushButton:pressed { background-color: #512da8; }")
+            self.extract_btn.setText("재추출")
+            self.extract_btn.setStyleSheet("QPushButton { background-color: #5e35b1; color: white; border-radius: 6px; font-weight: bold; padding: 0 16px; border: none; font-size: 13px; } QPushButton:hover { background-color: #7e57c2; } QPushButton:pressed { background-color: #4527a0; }")
         else:
-            self.extract_btn.setText("🚀 가사 추출")
-            self.extract_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 6px; font-weight: bold; padding: 0 15px; border: none; height: 42px; } QPushButton:hover { background-color: #0098ff; } QPushButton:pressed { background-color: #005a9e; }")
+            self.extract_btn.setText("추출")
+            self.extract_btn.setStyleSheet("QPushButton { background-color: #007acc; color: white; border-radius: 6px; font-weight: bold; padding: 0 16px; border: none; font-size: 13px; } QPushButton:hover { background-color: #0090f0; } QPushButton:pressed { background-color: #005a9e; }")
 
     def _on_extract_btn_clicked(self):
         """가사 추출 버튼 클릭 시 호출 (시작 또는 취소)"""
@@ -1706,11 +1759,11 @@ class LrcEditor(QMainWindow):
         current_selected_id = self.current_video_id
         self.project_list_widget.clear()
         
-        # 상단에 🏠 홈 항목 추가 (간결하고 미니멀한 UX 제공)
+        # 상단에 🏠 홈 항목 추가
         home_item = QListWidgetItem()
         home_item.setData(Qt.ItemDataRole.UserRole, "__home__")
-        home_widget = ProjectItemWidget("🏠 홈", "__home__", "", self)
-        home_item.setSizeHint(QSize(0, 60))
+        home_widget = ProjectItemWidget("홈", "__home__", "", self)
+        home_item.setSizeHint(QSize(0, 52))
         self.project_list_widget.addItem(home_item)
         self.project_list_widget.setItemWidget(home_item, home_widget)
         
@@ -1718,7 +1771,6 @@ class LrcEditor(QMainWindow):
         for video in videos:
             display_text = video.get("display_title", "Unknown")
             video_id = video.get("video_id")
-            # thumbnail_path(로컬 파일) 우선, 없으면 URL 사용
             thumbnail = video.get("thumbnail_path") or video.get("thumbnail_url", "")
             
             item = QListWidgetItem()
@@ -1730,7 +1782,7 @@ class LrcEditor(QMainWindow):
             widget.open_folder_requested.connect(self._handle_open_folder_request)
             widget.open_url_requested.connect(self._handle_open_url_request)
             
-            item.setSizeHint(QSize(0, 70)) # 위젯 높이 설정 (썸네일 및 날짜 포함)
+            item.setSizeHint(QSize(0, 62))
             self.project_list_widget.addItem(item)
             self.project_list_widget.setItemWidget(item, widget)
 
@@ -1764,12 +1816,14 @@ class LrcEditor(QMainWindow):
     def _set_lyric_header_title(self, title=""):
         """사이드바를 접어도 현재 편집 중인 곡명을 알 수 있도록 가사 상단 제목 갱신"""
         if title:
-            short_title = title if len(title) <= 28 else title[:27] + "…"
-            self.lyric_title_label.setText(f"📝 {short_title}")
+            short_title = title if len(title) <= 42 else title[:41] + "…"
+            self.lyric_title_label.setText(short_title)
             self.lyric_title_label.setToolTip(title)
         else:
-            self.lyric_title_label.setText("📝 추출된 가사")
+            self.lyric_title_label.setText("추출된 가사")
             self.lyric_title_label.setToolTip("")
+            if hasattr(self, "save_badge_label"):
+                self.save_badge_label.setText("")
 
     def _load_home_view(self):
         """처음 홈 화면(가이드 안내 및 비워진 상태)으로 이동"""
@@ -1797,14 +1851,8 @@ class LrcEditor(QMainWindow):
             self.home_guide_widget.show()
             if hasattr(self, 'lyric_container'): self.lyric_container.hide()
             else: self.lyric_list.hide()
-            
-        # 상단바 저장/미리보기 버튼 숨기기
-        if hasattr(self, 'save_project_btn'):
-            self.save_project_btn.hide()
-        if hasattr(self, 'preview_save_btn'):
-            self.preview_save_btn.hide()
         
-        self.status_label.setText("준비 완료 (홈)")
+        self.status_label.setText("준비 완료")
         self.play_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
 
     def _open_local_file(self):
@@ -1872,18 +1920,15 @@ class LrcEditor(QMainWindow):
             self.home_guide_widget.hide()
             if hasattr(self, 'lyric_container'): self.lyric_container.show()
             else: self.lyric_list.show()
-            
-        # 상단바 저장 버튼 보이기 (프로젝트 모드 UX)
-        if hasattr(self, 'save_project_btn'):
-            self.save_project_btn.show()
-        if hasattr(self, 'preview_save_btn'):
-            self.preview_save_btn.show()
 
         self.current_video_id = video_id
         raw_url = video_data.get("url", "")
         self.current_video_url = "" if raw_url == "recovered_local_folder" else raw_url
         self.current_project_title = video_data.get("display_title", "Unknown")
         self._set_lyric_header_title(self.current_project_title)
+        if hasattr(self, "save_badge_label"):
+            self.save_badge_label.setText("저장됨")
+            self.save_badge_label.setStyleSheet("color: #777; font-size: 11px; padding-left: 4px;")
         lyrics_path = video_data.get("lyrics_path", "")
         audio_path = video_data.get("audio_path", "")
 
@@ -2046,14 +2091,17 @@ class LrcEditor(QMainWindow):
         return False
 
     def save_project(self):
-        """현재 프로젝트를 수동으로 저장"""
+        """현재 프로젝트를 수동으로 저장 (Ctrl+S)"""
         if self.current_video_id:
             self._sync_focused_lyric_row(allow_sort=True)
             self._autosave_timer.stop()
             self._autosave_lyrics()
-            self.status_label.setText("✅ 프로젝트가 수동으로 저장되었습니다.")
+            if hasattr(self, "save_badge_label"):
+                self.save_badge_label.setText("저장됨")
+                self.save_badge_label.setStyleSheet("color: #6bbf7a; font-size: 11px; padding-left: 4px;")
+            self.status_label.setText("저장되었습니다.")
         else:
-            self.status_label.setText("⚠️ 저장할 프로젝트가 열려있지 않습니다.")
+            self.status_label.setText("저장할 프로젝트가 열려있지 않습니다.")
 
     def _handle_open_folder_request(self, video_id):
         """사이드바 우클릭/메뉴에서 해당 프로젝트 폴더 열기"""
@@ -2153,6 +2201,9 @@ class LrcEditor(QMainWindow):
 
     def _trigger_autosave(self):
         """자동 저장 트리거 (2초 후 저장)"""
+        if hasattr(self, "save_badge_label") and self.current_video_id:
+            self.save_badge_label.setText("편집 중...")
+            self.save_badge_label.setStyleSheet("color: #d4a756; font-size: 11px; padding-left: 4px;")
         self._autosave_timer.stop()
         self._autosave_timer.start(2000)
     
@@ -2161,9 +2212,14 @@ class LrcEditor(QMainWindow):
         if self.current_video_id and not self.is_extracting:
             lyrics_text = "\n".join([self.lyric_list.item(i).text() for i in range(self.lyric_list.count())])
             if self.cache_manager.update_lyrics_file(self.current_video_id, lyrics_text):
-                self.status_label.setText("💾 자동 저장됨")
+                if hasattr(self, "save_badge_label"):
+                    self.save_badge_label.setText("자동 저장됨")
+                    self.save_badge_label.setStyleSheet("color: #6bbf7a; font-size: 11px; padding-left: 4px;")
             else:
-                self.status_label.setText("⚠️ 저장 실패")
+                if hasattr(self, "save_badge_label"):
+                    self.save_badge_label.setText("저장 실패")
+                    self.save_badge_label.setStyleSheet("color: #e74c3c; font-size: 11px; padding-left: 4px;")
+                self.status_label.setText("저장 실패")
 
     def closeEvent(self, event):
         """앱 종료 시 설정·자동저장 플러시 및 백그라운드 스레드/프로세스 안전 정리"""
